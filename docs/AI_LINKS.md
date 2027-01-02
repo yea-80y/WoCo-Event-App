@@ -74,6 +74,7 @@ https://woco.eth.limo/#/creator/audience/email?from=...&subject=...&text=...&tex
 - **Opening it sends nothing.** A link whose email went out from this browser says so, and has to become a new email to
   go again.
 - Emails not sent yet are kept in the browser, per account (`lib/creator/audience/email-drafts.ts`). A link never replaces one.
+  One sent or deleted in another tab closes in this one: that, and the sent record, are what stop the same email going twice.
 - Its instructions are a page of their own, `woco.eth.limo/email.txt` (`ai/email-instructions.ts`), which `ai.txt` points to.
 
 ## Nothing in a link is trusted

@@ -410,8 +410,8 @@ export async function getEventsByCreator(address: string): Promise<EventDirector
  * because its other callers genuinely do not care — they are populating a
  * picker, and an empty picker is the right answer either way.
  */
-export async function getEventsByCreatorResult(address: string) {
-  return get<EventDirectoryEntry[]>(`/api/events/by-creator/${address.toLowerCase()}`);
+export async function getEventsByCreatorResult(address: string, opts: { timeoutMs?: number } = {}) {
+  return get<EventDirectoryEntry[]>(`/api/events/by-creator/${address.toLowerCase()}`, undefined, opts);
 }
 
 /**

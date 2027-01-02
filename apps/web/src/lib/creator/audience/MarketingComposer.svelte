@@ -1,5 +1,10 @@
+<script module lang="ts">
+  /** On their way out now: a composer opened again while a long list uploads must not send the same one. */
+  const goingOut = new Set<string>();
+</script>
+
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import type { MarketingContact, EventDirectoryEntry } from "@woco/shared";
   import { MAILABLE_EMAIL_RE, planSchedule, rungLimits } from "@woco/shared";
   import { sendMarketingTest } from "../../api/marketing.js";
@@ -18,7 +23,7 @@
   import AiLinkBox from "../AiLinkBox.svelte";
   import EmailDraftList from "./EmailDraftList.svelte";
   import { addressesIn, beforeSending, dayOf, ownEventNamed } from "./email-checks.js";
-  import { blankEmail, dropEmail, emailSent, emailToOpen, isWritten, listEmails, markEmailSent, readEmail, saveEmail, type EmailDraft } from "./email-drafts.js";
+  import { blankEmail, dropEmail, emailSent, emailToOpen, isWritten, keyFor, listEmails, markEmailSent, readEmail, saveEmail, type EmailDraft } from "./email-drafts.js";
   import { getEventsByCreatorResult } from "../../api/events.js";
   import { eventNameUrl, liveEventNameDeps } from "../../sub-ens/event-name-link.js";
   import { auth } from "../../auth/auth-store.svelte.js";
@@ -59,6 +64,9 @@
   let unread = $state(first.unread);
   /** This link's email went out already: said before it can go out again. */
   let sentBefore = $state(first.link ? emailSent(owner, first.id) : null);
+  /** Another tab sent or deleted the one open here. */
+  let takenElsewhere = $state(false);
+  const closed = $derived(!!sentBefore || takenElsewhere);
   let sending = $state(false);
   let showPreview = $state(first.link);
   let job = $state<BroadcastJobStatus | null>(null);
@@ -93,7 +101,7 @@
   $effect(() => {
     if (!owner || eventsLoaded) return;
     eventsLoaded = true;
-    void getEventsByCreatorResult(owner)
+    void getEventsByCreatorResult(owner, { timeoutMs: 20_000 })
       .then((res) => {
         if (!res.ok) throw new Error(res.error);
         // Newest first — an on-sale announcement is nearly always the latest.
@@ -127,7 +135,7 @@
   });
   $effect(() => {
     const now = draft;
-    if (!owner || sentBefore) return;
+    if (!owner || closed) return;
     if (!isWritten(now)) return dropEmail(owner, now.id);
     const kept = readEmail(owner, now.id);
     if (kept && JSON.stringify({ ...kept, updatedAt: 0 }) === JSON.stringify(now)) return;
@@ -144,12 +152,37 @@
     wanted = d.wanted;
     unread = d.unread;
     sentBefore = d.link ? emailSent(owner, d.id) : null;
+    takenElsewhere = false;
     showPreview = d.link;
     agreedTo = "";
     clearFeedback();
     testNote = null;
     attachEvent();
   }
+
+  /** What they picked, as it is kept now: the list may be older than another tab's words. */
+  function choose(d: EmailDraft | null): void {
+    draftsVersion++;
+    if (!d) return;
+    show(d);
+    // The button they pressed is gone.
+    void tick().then(() => section?.focus({ preventScroll: true }));
+  }
+
+  /** Storage is what every tab can see, so it says whether this one may still go. */
+  function stillToSend(): boolean {
+    sentBefore = byLink ? emailSent(owner, draftId) : null;
+    takenElsewhere = !sentBefore && !draftUnsaved && !readEmail(owner, draftId);
+    return !sentBefore && !takenElsewhere;
+  }
+  function onOtherTab(e: StorageEvent): void {
+    draftsVersion++;
+    if (e.key === keyFor(owner, draftId) && e.newValue === null && isWritten(draft)) stillToSend();
+  }
+
+  /** Taken off the screen while Send was waiting: what is on screen now is another composer. */
+  let gone = false;
+  onDestroy(() => { gone = true; });
 
   let section = $state<HTMLElement>();
   // The contacts stand above it, and on a phone fill the screen.
@@ -168,6 +201,25 @@
   /** The very addresses the organiser said are right: any change asks again. */
   let agreedTo = $state("");
   const agreed = $derived(!byLink || addresses.length === 0 || agreedTo === addresses.join(" "));
+  /** Why Send is off, where they are looking. */
+  const notYet = $derived.by(() => {
+    if (!isWritten(draft) || recipients.length === 0) return "";
+    const add = [!fromName.trim() && "who it is from", !subject.trim() && "a subject", !body.trim() && "a message"].filter(Boolean);
+    if (add.length > 0) return `To send it, add ${add.join(" and ")}.`;
+    return agreed ? "" : "To send it, check where it sends people and tick the box.";
+  });
+
+  /** Read again at the press: another device may have sent it, or the answer to an earlier press was lost. */
+  async function readSentLately(): Promise<BroadcastJobStatus[]> {
+    try {
+      const list = await listBroadcastJobs();
+      const out = list.filter((j) => j.kind === "marketing" && j.startedAt && (j.sent > 0 || !isBroadcastFinished(j)));
+      if (out.length > 0) sentLately = out.map((j) => ({ subject: j.subject, at: j.createdAt }));
+      return list;
+    } catch {
+      return [];
+    }
+  }
 
   /** The email as it goes out: only once the event's own name has been looked for. */
   async function htmlToSend(): Promise<string> {
@@ -285,9 +337,8 @@
     void getPacing().then((p) => { pacing = p; }).catch(() => { /* the estimate falls back to rung 1 */ });
     // The send outlives the page, so the page must be able to find it again:
     // a paced send runs for hours, and a died one needs its resume button.
-    void listBroadcastJobs()
+    void readSentLately()
       .then((list) => {
-        sentLately = [...sentLately, ...list.filter((j) => j.kind === "marketing" && (j.sent > 0 || !isBroadcastFinished(j))).map((j) => ({ subject: j.subject, at: j.createdAt }))];
         if (job) return;
         const latest = list.find((j) => j.kind === "marketing");
         if (!latest || latest.jobId === dismissed()) return;
@@ -402,12 +453,13 @@
       if (!body.trim()) { error = "Message body is required."; return; }
     }
     if (recipients.length === 0) { error = "No reachable contacts to send to."; return; }
+    const pressed = draftId;
     const going = JSON.stringify(draft);
     if (!resumeOf) {
       if (!agreed) { error = "Check the addresses in this email first."; return; }
-      // Asked again here: another tab may have sent it since.
-      sentBefore = byLink ? emailSent(owner, draftId) : null;
-      if (sentBefore) return;
+      if (eventsRead === "no" && (selectedEventId || wanted)) { error = "Your events are still loading. Press Send again in a moment."; return; }
+      if (goingOut.has(keyFor(owner, pressed))) { error = "This email is already on its way out."; return; }
+      if (!stillToSend()) return;
     }
     try {
       await auth.ensureOrganiserUnlock();
@@ -415,21 +467,28 @@
       error = e instanceof Error ? e.message : "Couldn't confirm it's you.";
       return;
     }
+    if (gone) return;
+    const lately = resumeOf ? null : Promise.race([readSentLately(), new Promise((r) => setTimeout(r, 5_000))]);
     const htmlBody = resumeOf ? "" : await htmlToSend();
+    await lately;
     // A second press waited here too, and what was checked above is what goes out.
-    if (sending) return;
+    if (gone || sending || draftId !== pressed) return;
     if (!resumeOf && JSON.stringify(draft) !== going) {
       error = "The email changed just now. Check it, then press Send again.";
       return;
     }
 
-    const verb = resumeOf ? "Send again to the contacts who missed it" : `Send "${subject.trim()}"`;
-    const notes = resumeOf || warnings.length === 0 ? "" : `\n\n${warnings.join("\n")}`;
-    if (!confirm(`${verb} — ${recipients.length.toLocaleString()} contact${recipients.length === 1 ? "" : "s"}?${notes}`)) {
-      return;
-    }
+    const many = `${recipients.length.toLocaleString()} contact${recipients.length === 1 ? "" : "s"}`;
+    // The number first: the subject may be somebody else's words.
+    const question = resumeOf
+      ? `Send again to the contacts who missed it, of ${many}?`
+      : [`Send this email to ${many}?`, `Subject: ${subject.trim()}`, warnings.join("\n")].filter(Boolean).join("\n\n");
+    if (!confirm(question)) return;
+    // Another tab may have sent it while the question stood.
+    if (!resumeOf && !stillToSend()) return;
 
     sending = true;
+    if (!resumeOf) goingOut.add(keyFor(owner, pressed));
     uploaded = 0;
     job = null;
     try {
@@ -448,8 +507,8 @@
       // holds, so what is in the box is another email and stays.
       if (!resumeOf) {
         sentLately = [{ subject, at: new Date().toISOString() }, ...sentLately];
-        if (byLink) markEmailSent(owner, draftId, { at: Date.now(), count: recipients.length });
-        dropEmail(owner, draftId);
+        if (byLink) markEmailSent(owner, pressed, { at: Date.now(), count: recipients.length });
+        dropEmail(owner, pressed);
         show({ ...blankEmail(crypto.randomUUID()), from: fromName });
       }
       void pollBroadcast(job.jobId, (update) => { job = update; }).catch(() => {
@@ -458,13 +517,18 @@
       });
     } catch (err) {
       surface(err, "Send failed.", "Can't send yet", !resumeOf);
+      // It may have gone out all the same, with only the answer lost: then the warnings say so.
+      void readSentLately();
     } finally {
       sending = false;
+      goingOut.delete(keyFor(owner, pressed));
     }
   }
 </script>
 
-<section class="composer" aria-label="Compose broadcast" bind:this={section}>
+<svelte:window onstorage={onOtherTab} />
+
+<section class="composer" aria-label="Compose broadcast" tabindex="-1" bind:this={section}>
   {#if pacing?.notice}
     <p class="pace-notice" class:stopped={pacing.state === "stopped"} role="status">{pacing.notice}</p>
   {/if}
@@ -506,15 +570,19 @@
 
   <!-- Not while one is going out: what is in the box is what gets marked as sent. -->
   {#if others.length > 0 && !sending}
-    <EmailDraftList drafts={others} onopen={show} ondelete={(d) => { dropEmail(owner, d.id); draftsVersion++; }} />
+    <EmailDraftList drafts={others} onopen={(d) => choose(readEmail(owner, d.id))} ondelete={(d) => { dropEmail(owner, d.id); draftsVersion++; }} />
   {/if}
 
-  {#if sentBefore}
+  {#if closed}
     <div class="sent-before" role="status">
-      <p><strong>You have sent this email.</strong> That was on {dayOf(sentBefore.at)}, to {sentBefore.count.toLocaleString()} {sentBefore.count === 1 ? "contact" : "contacts"}.</p>
+      {#if sentBefore}
+        <p><strong>You have already pressed Send on this email.</strong> That was on {dayOf(sentBefore.at)}, for {sentBefore.count.toLocaleString()} {sentBefore.count === 1 ? "contact" : "contacts"}.</p>
+      {:else}
+        <p><strong>This email has been sent or deleted,</strong> maybe in another tab.</p>
+      {/if}
       <div class="actions">
-        <button class="btn-ghost" onclick={() => show({ ...draft, id: crypto.randomUUID() })}>Write another from it</button>
-        <button class="btn-ghost" onclick={() => show(blankEmail(crypto.randomUUID()))}>Start a new one</button>
+        <button class="btn-ghost" onclick={() => choose({ ...draft, id: crypto.randomUUID() })}>{sentBefore ? "Start again from the link" : "Keep it as a new email"}</button>
+        <button class="btn-ghost" onclick={() => choose(blankEmail(crypto.randomUUID()))}>Start a new one</button>
       </div>
     </div>
   {:else}
@@ -529,18 +597,18 @@
 
   <label class="field">
     <span>From</span>
-    <input type="text" bind:value={fromName} maxlength="100" placeholder="Your brand or venue name" />
+    <input type="text" bind:value={fromName} disabled={sending} maxlength="100" placeholder="Your brand or venue name" />
   </label>
 
   <label class="field">
     <span>Subject</span>
-    <input type="text" bind:value={subject} maxlength="200" placeholder="What's happening?" />
+    <input type="text" bind:value={subject} disabled={sending} maxlength="200" placeholder="What's happening?" />
   </label>
 
   {#if events.length > 0}
     <label class="field">
       <span>Announce an event</span>
-      <select bind:value={selectedEventId} onchange={() => { wanted = ""; }}>
+      <select bind:value={selectedEventId} disabled={sending} onchange={() => { wanted = ""; }}>
         <option value="">No event — just a message</option>
         {#each events as ev (ev.eventId)}
           <option value={ev.eventId}>{ev.title}</option>
@@ -559,14 +627,14 @@
     <p class="attached">
       This email is about <strong>{wanted}</strong>.
       {events.length > 0
-        ? "None of your events still to come has just that name: pick the right one above, or send it as just a message."
+        ? "We can't tell which of your events still to come that is: pick it above, or send this as just a message."
         : "You have no events on WoCo yet. Publish it first, and this email will be here to send."}
     </p>
   {/if}
 
   <label class="field">
     <span>Message</span>
-    <textarea bind:value={body} rows="8" placeholder="Write your update — new event, lineup news, anything worth their inbox."></textarea>
+    <textarea bind:value={body} disabled={sending} rows="8" placeholder="Write your update — new event, lineup news, anything worth their inbox."></textarea>
   </label>
 
   <p class="footer-note">
@@ -645,7 +713,7 @@
   </div>
   {#if error}<p class="err">{error}</p>{/if}
 
-  {#if !sentBefore}
+  {#if !closed}
   {#if isWritten(draft) && (warnings.length > 0 || (byLink && addresses.length > 0))}
     <div class="before" role="group" aria-label="Before you send">
       <strong>Before you send</strong>
@@ -653,17 +721,19 @@
       {#if byLink && addresses.length > 0}
         <p>It sends people to {addresses.length === 1 ? "this address" : "these addresses"}:</p>
         <ul class="addresses">{#each addresses as a (a)}<li>{a}</li>{/each}</ul>
-        <label><input type="checkbox" checked={agreed} onchange={(e) => { agreedTo = e.currentTarget.checked ? addresses.join(" ") : ""; }} /> {addresses.length === 1 ? "It is" : "They are"} right</label>
+        <label><input type="checkbox" checked={agreed} onchange={(e) => { agreedTo = e.currentTarget.checked ? addresses.join(" ") : ""; }} /> I have checked where {addresses.length === 1 ? "it goes" : "these go"}</label>
       {/if}
     </div>
   {/if}
 
+  <p class={["not-yet", notYet && "showing"]} id="send-not-yet" role="status">{notYet}</p>
   <div class="actions">
     <button class="btn-ghost" onclick={() => (showPreview = !showPreview)}>
       {showPreview ? "Hide preview" : "Preview"}
     </button>
     <button
       class="btn-primary"
+      aria-describedby="send-not-yet"
       disabled={sending || recipients.length === 0 || !subject.trim() || !body.trim() || !fromName.trim() || !agreed}
       onclick={() => void handleSend()}
     >
@@ -698,7 +768,11 @@
   :is(.from-link, .before) ul { padding-left: 1.125rem; }
   :is(.from-link, .sent-before, .before) strong { color: var(--text); }
   .addresses { overflow-wrap: anywhere; color: var(--text); }
-  .before label { display: flex; align-items: center; gap: 0.5rem; color: var(--text); }
+  .before label { display: flex; align-items: center; gap: 0.625rem; min-height: 2.75rem; color: var(--text); }
+  .before input { width: 1.25rem; height: 1.25rem; flex: none; }
+  .composer:focus { outline: none; }
+  .not-yet { display: none; margin: 0; font-size: 0.8125rem; color: var(--text-secondary); text-align: right; }
+  .not-yet.showing { display: block; }
 
   .reach {
     font-size: 0.8125rem;

@@ -32,7 +32,7 @@ export interface SentEmail { at: number; count: number }
 const OWN = "own";
 const PREFIX = "woco:email-draft:";
 const SENT_PREFIX = "woco:email-sent:";
-const keyFor = (owner: string, id: string) => `${PREFIX}${owner.toLowerCase()}:${id}`;
+export const keyFor = (owner: string, id: string) => `${PREFIX}${owner.toLowerCase()}:${id}`;
 const sentKey = (owner: string, id: string) => `${SENT_PREFIX}${owner.toLowerCase()}:${id}`;
 
 export function blankEmail(id: string = OWN): EmailDraft {

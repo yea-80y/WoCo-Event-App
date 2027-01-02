@@ -24,7 +24,7 @@
   import { onMount, untrack } from "svelte";
   import { readEmailLink } from "@woco/shared/marketing/email-link";
   import EmailAsWritten from "./EmailAsWritten.svelte";
-  import { keepFromLink } from "./email-drafts.js";
+  import { emailFromLink, emailSent, keepFromLink } from "./email-drafts.js";
   import { listKeysOf } from "./list-keys.js";
   import { buildContactsCsv, contactsCsvFilename } from "./csv-export.js";
   import { downloadCsv } from "../../utils/csv.js";
@@ -389,7 +389,7 @@
   {#if reading && "refused" in reading}
     <p class="list-notice" role="alert">{reading.refused}</p>
   {:else if prepared && panel === "compose" && !composing}
-    <EmailAsWritten email={prepared} signedIn={auth.isConnected} />
+    <EmailAsWritten email={prepared} signedIn={auth.isConnected} sent={auth.parent ? emailSent(auth.parent, emailFromLink(prepared).id) : null} />
   {/if}
 
   {#if !auth.isConnected}

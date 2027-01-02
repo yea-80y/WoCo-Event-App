@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** Emails started on this device and not sent. They exist nowhere else. */
+  /** Emails on this device that are not sent: begun here, or opened from a link. They exist nowhere else. */
   import type { EmailDraft } from "./email-drafts.js";
 
   interface Props {
@@ -19,7 +19,7 @@
 </script>
 
 <section class="drafts" aria-labelledby="email-drafts-heading">
-  <h3 id="email-drafts-heading">Emails you started</h3>
+  <h3 id="email-drafts-heading">Emails not sent yet</h3>
   <ul>
     {#each drafts as d (d.id)}
       <li>
@@ -27,12 +27,12 @@
           <strong>{nameOf(d)}</strong>
           <span class="when">{d.link ? "From a link, " : ""}last changed {edited(d)}</span>
         </span>
-        <button type="button" class="open" onclick={() => onopen(d)}>Continue</button>
-        <button type="button" class="delete" onclick={() => remove(d)}>Delete</button>
+        <button type="button" class="open" aria-label={`Continue ${nameOf(d)}`} onclick={() => onopen(d)}>Continue</button>
+        <button type="button" class="delete" aria-label={`Delete ${nameOf(d)}`} onclick={() => remove(d)}>Delete</button>
       </li>
     {/each}
   </ul>
-  <p>Not sent, and kept in this browser only: clearing it, or changing device, loses them.</p>
+  <p>Kept in this browser only: clearing it, or changing device, loses them.</p>
 </section>
 
 <style>
@@ -44,6 +44,6 @@
   .what strong { font-weight: 600; font-size: 0.875rem; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .when, p { font-size: 0.75rem; color: var(--text-muted); }
   p { margin: 0.5rem 0 0; }
-  button { flex: none; padding: 0.375rem 0.5rem; font-size: 0.8125rem; color: var(--text-secondary); }
+  button { flex: none; min-height: 2.75rem; padding: 0.375rem 0.5rem; font-size: 0.8125rem; color: var(--text-secondary); }
   .open { padding: 0.375rem 0.75rem; font-weight: 600; color: var(--text); border: 1px solid var(--border-hover); border-radius: var(--radius-sm); }
 </style>
