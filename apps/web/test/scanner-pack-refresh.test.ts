@@ -60,11 +60,12 @@ test("a ticket the pack does not know yet is one a newer pack could know", async
   }
 });
 
-test("a forgery or a malformed code is not a pack that is behind", async () => {
+test("a code that is not the ticket's may be newer than the pack; a malformed one cannot be", async () => {
   const p = pack(["0x" + "aa".repeat(20)]);
-  const forged = await verifyTicket(qr({ seriesId: "ser-1", edition: 1 }), p);
-  assert.equal(forged.status, "invalid");
-  assert.equal(ticketNewerThanPack(forged), null, "signature mismatch: a newer pack cannot fix it");
+  const other = await verifyTicket(await signed(1), p);
+  assert.equal(other.status, "invalid");
+  assert.ok(ticketNewerThanPack(other), "sold on or replaced since");
+  assert.equal(ticketNewerThanPack(await verifyTicket(qr({ seriesId: "ser-1", edition: 1 }), p)), null, "nobody's signature");
   const bad = await verifyTicket(qr({ seriesId: "ser-1", edition: 1, sig: "0x12" }), p);
   assert.equal(ticketNewerThanPack(bad), null);
   assert.equal(ticketNewerThanPack(await verifyTicket("not a ticket", p)), null);
@@ -128,6 +129,7 @@ function door(opts: { recheck: (t: number) => RecheckResult; packOwners: (t: num
         },
         reverify: () => verifyTicket(raw, pack(opts.packOwners(packAsOf))),
         packAsOf: () => packAsOf,
+        mayHaveMoved: false,
       });
     },
   };

@@ -214,9 +214,8 @@ test("every feed probe in the read and read-back paths forwards the feed's gatew
   for (const file of ["../src/lib/swarm/content-feed.ts", "../src/lib/swarm/verified-write.ts"]) {
     const calls = probeCalls(src(file));
     assert.ok(calls.length > 0, `${file}: no probeSoc call found - the check would pass vacuously`);
-    // The caller's own route, not merely the word: `gatewayUrl: undefined` compiles.
-    // `route.gatewayUrl` bare is `knownChunkProbe`'s parameter, pinned below.
-    for (const args of calls) assert.match(args, /gatewayUrl:\s*(?:(?:opts|args)\.)?route\.gatewayUrl\b/, `${file}: probeSoc(${args})`);
+    // The caller's own route, whole. `route` bare is `knownChunkProbe`'s parameter, pinned below.
+    for (const args of calls) assert.match(args, /\{\s*\.\.\.(?:(?:opts|args)\.)?route,(?!.*gatewayUrl)/, `${file}: probeSoc(${args})`);
   }
   // ...and every `knownChunkProbe` (#689) is handed the caller's own route.
   const known = [...code(src("../src/lib/swarm/content-feed.ts")).matchAll(/knownChunkProbe\(([^)]*)\)/g)]

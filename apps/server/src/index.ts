@@ -28,6 +28,7 @@ import { resaleRoutes } from "./routes/resale.js";
 import { sweepResaleListings } from "./lib/resale/live.js";
 import { listingsHealth } from "./lib/resale/settle-listings.js";
 import { resalesHealth } from "./lib/resale/resales.js";
+import { resaleStopsHealth } from "./lib/resale/stops.js";
 import { resumeResales } from "./lib/resale/worker-live.js";
 import { undeliveredRoutes, undeliveredSummaryRoutes } from "./routes/undelivered.js";
 import { startUndeliveredNotices } from "./lib/ticket-hold/organiser-notice-live.js";
@@ -65,6 +66,7 @@ import { broadcastJobs } from "./routes/broadcast-jobs.js";
 import { domains } from "./routes/domains.js";
 import { stripeRoutes } from "./routes/stripe.js";
 import { sitesRouter } from "./routes/sites.js";
+import { oldWebsiteRoutes, oldWebsitesHealth } from "./routes/old-website.js";
 import { shopsRouter } from "./routes/shops.js";
 import { objectsRouter } from "./routes/objects.js";
 import { issuerRouter } from "./routes/issuer.js";
@@ -456,6 +458,8 @@ function healthReport() {
     buyerContacts: buyerContactsHealth(),
     // Which account each ticket is saved to. Alarm: the file is present but unreadable (nothing can be saved).
     gateBindings: gateBindingsHealth(),
+    // Reading organisers' old websites. No alarm: `turnedAway` climbing means every place is being held.
+    oldWebsites: oldWebsitesHealth(),
     // Tickets put up for resale. Alarm: a listing present but unreadable (no ticket can be listed),
     // or one marked as being bought whose resale record is lost.
     resaleListings: listingsHealth(),
@@ -463,6 +467,9 @@ function healthReport() {
     // somebody owed a refund for an hour, one Stripe has held for three days (the organiser's balance
     // is short), one that needs an operator, or a row present but unreadable (payouts wait).
     resales: resalesHealth(),
+    // Events whose resale has stopped for good (lib/resale/stops.ts). Alarm: one present but unreadable
+    // (that event's door phones need a signal for every ticket, and nothing new is put up or sold on).
+    resaleStops: resaleStopsHealth(),
     // Seat holds (docs/SEATING.md). Alarms: a hold directory or a seated hold file
     // present but unreadable (seated sales paused), seated holds running out by time
     // with no checkout.session.expired seen (the webhook endpoint is not sent that
@@ -1086,6 +1093,7 @@ app.route("/api/ops", ops);
 
 // Multi-page site builder: config + events index CRUD
 app.route("/api/sites", sitesRouter);
+app.route("/api/old-website", oldWebsiteRoutes());
 
 // Shop: catalog + order CRUD
 app.route("/api/shops", shopsRouter);

@@ -598,6 +598,16 @@ test("an order whose tickets are being replaced, or whose copy misses a replaced
   assert.equal(whole.ok && whole.data[0].blocked, null);
 });
 
+test("the door list is told whose code each ticket was when it was sent, not whose it is once the email is out", async () => {
+  const w = world(), [a, b, c] = ["a1", "b2", "c3"].map((x) => "0x" + x.repeat(20));
+  w.sale = { ...w.sale!, issuedTo: [a, b], reissued: {} } as never;
+  const f = fakes(w);
+  const send = f.deps.sendTicketEmail;
+  f.deps.sendTicketEmail = async (o) => { await send(o); (w.sale as unknown as { reissued: Record<string, string> }).reissued["1"] = c!; };
+  assert.ok((await resendTickets(f.deps, EVENT, SALE, ORGANISER, goodBody())).ok);
+  assert.deepEqual(f.door[0]!.tickets, [{ seriesId: SERIES, edition: 1, owner: a }, { seriesId: SERIES, edition: 2, owner: b }]);
+});
+
 test("tickets replaced between the checks and the send are not sent", async () => {
   for (const change of ["open move", "new code", "copy gone"]) {
     const w = world();

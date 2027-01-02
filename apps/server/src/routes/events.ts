@@ -40,7 +40,7 @@ import { issueJoinedBadge } from "../lib/campaign/badges.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { SWARM_READ_MAX_BYTES, readCappedJson } from "../lib/http/read-capped.js";
 import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
-import { PageAddressError, PageTimeoutError, fetchPublicPage, type PublicPage } from "../lib/url/public-page-fetch.js";
+import { PAGE_HEADERS, PageAddressError, PageTimeoutError, fetchPublicPage, type PublicPage } from "../lib/url/public-page-fetch.js";
 import { readEventPage, type ImportPreview, type ImportTier } from "../lib/event/import-page.js";
 import { failureSentence } from "../lib/http/error-class.js";
 import { orderFieldsRefusal } from "../lib/event/order-fields.js";
@@ -1395,12 +1395,7 @@ events.post("/import-url", requireAuth, async (c) => {
       // The first 512 KB only; the rest of a huge page is never downloaded.
       maxBytes: 512 * 1024,
       wantsType,
-      // Browser-like UA — some hosts (Eventbrite, Fatsoma) gate JSON-LD on this.
-      headers: {
-        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "en-GB,en;q=0.9",
-      },
+      headers: PAGE_HEADERS,
     });
   } catch (err: unknown) {
     if (err instanceof PageAddressError) return c.json({ ok: false, error: err.message }, 400);

@@ -138,6 +138,7 @@
       if (!raw) return;
       sessionStorage.removeItem("woco:import-prefill");
       applyImport(JSON.parse(raw) as ImportPreview);
+      hasEvent = true;
     } catch { /* unreadable: the form opens empty */ }
   });
 

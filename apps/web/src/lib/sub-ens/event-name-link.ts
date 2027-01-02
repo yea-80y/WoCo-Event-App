@@ -11,6 +11,7 @@ import { eventPageFeedTopic, subEnsWebUrl } from "@woco/shared";
 import { id as keccakUtf8 } from "ethers";
 import type { OwnedSubEnsName } from "../api/sub-ens.js";
 import { WOCO_GATEWAY_URL } from "../swarm/gateways.js";
+import { swarmFetch } from "../swarm/own-node.js";
 
 // Read strictly, as bee reads it (#186): one parser for every feed manifest.
 import { feedOfManifestChunk } from "../swarm/feed-manifest.js";
@@ -44,7 +45,7 @@ const liveDeps: EventNameDeps = {
     return res.status === "ok" ? res.rows : [];
   },
   async chunk(hash) {
-    const res = await fetch(`${WOCO_GATEWAY_URL}/chunks/${hash}`, { signal: AbortSignal.timeout(CHUNK_TIMEOUT_MS) });
+    const res = await swarmFetch(`${WOCO_GATEWAY_URL}/chunks/${hash}`, { signal: AbortSignal.timeout(CHUNK_TIMEOUT_MS) });
     return res.ok ? new Uint8Array(await res.arrayBuffer()) : null;
   },
 };

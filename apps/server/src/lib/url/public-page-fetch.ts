@@ -57,7 +57,16 @@ const LIVE: PageFetchDeps = {
   permitsPort: (url) => url.port === "",
 };
 
+/** Browser-like: some hosts (Eventbrite, Fatsoma) leave an event's data out for anything else. */
+export const PAGE_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+  "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  "Accept-Language": "en-GB,en;q=0.9",
+};
+
 export interface PublicPage {
+  /** Where the redirects ended: what the page's own links are relative to. */
+  url: string;
   status: number;
   contentType: string;
   /** Empty unless the answer was a success of a wanted type. */
@@ -90,9 +99,9 @@ export async function fetchPublicPage(target: URL, request: PageRequest, deps: P
       const contentType = res.headers["content-type"] ?? "";
       if (status < 200 || status > 299 || !request.wantsType(contentType)) {
         res.destroy();
-        return { status, contentType, body: new Uint8Array(0) };
+        return { url: url.href, status, contentType, body: new Uint8Array(0) };
       }
-      return { status, contentType, body: await readStart(res, request.maxBytes) };
+      return { url: url.href, status, contentType, body: await readStart(res, request.maxBytes) };
     }
     throw new PageAddressError("That address redirects too many times");
   } catch (err) {

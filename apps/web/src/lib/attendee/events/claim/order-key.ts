@@ -12,13 +12,14 @@
 
 import { fetchOrderKey } from "@woco/shared";
 import { WOCO_GATEWAY_URL } from "../../../swarm/gateways.js";
+import { swarmFetch } from "../../../swarm/own-node.js";
 
 const cache = new Map<string, Promise<Uint8Array>>();
 
 export function loadOrderKey(ref: string): Promise<Uint8Array> {
   let pending = cache.get(ref);
   if (!pending) {
-    pending = fetchOrderKey(ref, WOCO_GATEWAY_URL);
+    pending = fetchOrderKey(ref, WOCO_GATEWAY_URL, swarmFetch);
     cache.set(ref, pending);
     pending.catch(() => {
       if (cache.get(ref) === pending) cache.delete(ref);

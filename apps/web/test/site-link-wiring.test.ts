@@ -61,7 +61,7 @@ test("addresses that came with a link stop Publish until they are agreed to", ()
   const begins = publish.indexOf("publishState = 'publishing';");
   assert.ok(again > publish.lastIndexOf("await ", begins) && again < begins, "and once more when nothing is left to wait for");
   assert.match(builder, /\{#if fromLink && \(!fromLink\.hidden \|\| outsideToCheck\.length > 0\)\}/);
-  assert.match(builder, /onagree=\{\(\) => \{ if \(fromLink\) fromLink\.outside = \[\]; \}\}/);
+  assert.match(builder, /onagree=\{\(\) => \{ if \(fromLink\) fromLink\.outside = afterAgreeing\(fromLink, outsideToCheck\); \}\}/, "agreed to is what was shown, no more");
   assert.match(code("src/lib/creator/builder/LinkSiteNote.svelte"), /\{#if outside\.length === 0\}<button type="button" class="hide"/, "the list cannot be put away with them open");
 });
 
@@ -90,8 +90,8 @@ test("what goes online is one copy, looked at again after every wait of the publ
   assert.match(checks, /if \(gone \|\| site\.siteId !== goingOut\) throw /);
   assert.match(checks, /if \(outsideToCheck\.length === 0\) return;[\s\S]*throw /);
   assert.match(sequence, /await auth\.ensureOrganiserUnlock\(\);\s*stillThatSite\(\);\s*adoptOwnedSiteId\(\);\s*goingOut = site\.siteId;/, "an id is taken for the pressed site only");
-  assert.match(sequence, /await auth\.getContentFeedSigner\(\);\s*stillThatSite\(\);\s*const sent = \{[^\n]*\};\s*const feedRes = await publishSite\(sent\.site, sent\.events,/);
-  assert.match(sequence, /await deploySite\(sent\.site\.siteId, \{[^\n]*site: sent\.site,/);
+  assert.match(sequence, /await auth\.getContentFeedSigner\(\);\s*stillThatSite\(\);\s*const sent = \{[^\n]*\};\s*const read = feedSigner \? await [^\n]*readSiteEvents\(sent\.site, sent\.events\) : null;\s*if \(read && !read\.ok\) throw [^\n]*\s*stillThatSite\(\);\s*if \(read\?\.data\) sent\.site\.eventNames = site\.eventNames = read\.data\.names;\s*const feedRes = await publishSite\(sent\.site, sent\.events,/);
+  assert.match(sequence, /await deploySite\(sent\.site\.siteId, \{[^\n]*site: sent\.site, events: read\?\.data\?\.copies,/);
   assert.equal(sequence.split("$state.snapshot(site)").length, 2, "one copy");
   const after = publish.slice(publish.indexOf("const { deployed, sent } = result;"));
   assert.match(after, /=== JSON\.stringify\(\[sent\.site, sent\.events\]\)\) \{\s*fromLink = null;\s*savedAs = draftText\(\);\s*dropDraft\(/, "changes made meanwhile stay a draft, with their list");
@@ -119,9 +119,32 @@ test("deleting a draft never writes over a list that was not read", () => {
   assert.match(body("handleDeleteDraft"), /if \(mySites\.some\(\(r\) => r\.siteId === rec\.siteId\)\) \{\s*mySites = [^\n]*\s*saveMySites\(auth\.parent, mySites\);\s*\}/);
 });
 
+test("Show me brings a picture's own box into view, on its page and beside or over the builder", () => {
+  assert.match(body("showPlace"), /if \(page\) \{\s*openSection = \{ id: place\.section, pageOnly: true \};\s*toShow = \{ page, item: place\.item! \};\s*if \(canvasWide\) canvasCollapsed = false;\s*else mobilePreviewOpen = true;/);
+  assert.equal(builder.split("show={toShow}").length, 3, "both previews are told");
+  const layer = code("src/lib/components/site/layout/edit-layer.ts");
+  assert.match(layer, /if \(typeof v\.item === "string"\) seek = v\.item;\s*find\(\);/);
+  assert.match(layer, /!lifting\) \{ find\(\); refresh\(\); \}/, "and looked for again until its page is drawn");
+});
+
+test("a day chosen for a found event is one to come, and not in the list already", () => {
+  const found = code("src/lib/creator/builder/tabs/FoundEvents.svelte");
+  assert.match(found, /one = day && day >= today \? settled\(e, day\) : null; return one && !has\(one\) \? \[one\] : \[\];/);
+});
+
+test("a design from a link is kept however its screen is left, and Publish waits for pictures", () => {
+  const src = builder;
+  assert.match(src, /onDestroy\(\(\) => \{ keepUnsaved\(\); gone = true; \}\);/);
+  assert.match(src, /function goToMySites\(\) \{\s*if \(publishPressed\) return;\s*keepUnsaved\(\);/);
+  assert.match(body("keepUnsaved"), /savedAs && \(fromLink \|\| photosComing\(\) > 0\)/);
+  assert.match(src, /async function handlePublish\(\) \{[^}]*?if \(photosComing\(\) > 0\) return showPublishError/);
+  assert.match(src, /edit\.item === 'logo'\) return;/, "the page, which is not trusted, cannot set the logo");
+});
+
 test("the note keeps a link's words apart from WoCo's own", () => {
   const note = code("src/lib/creator/builder/LinkSiteNote.svelte");
-  assert.match(note, /<dt>Button<\/dt><dd>\{link\.label\}<\/dd>\s*<dt>Goes to<\/dt><dd><strong>\{addressOwner\(link\.href\) \|\| link\.href\}<\/strong>/);
+  assert.match(note, /<summary><strong>\{owner\}<\/strong> <span class="count">/, "whose address it is, from the address, never beside the link's words");
+  assert.match(note, /<dt>Named<\/dt><dd>\{link\.label\}<\/dd>\s*<dt>Goes to<\/dt><dd class="full">\{link\.href\}<\/dd>/);
   assert.match(note, /\{#if item\.quote\}<q class="quote">\{item\.quote\}<\/q>\{\/if\}/);
 });
 

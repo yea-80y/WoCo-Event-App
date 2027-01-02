@@ -14,14 +14,14 @@
   import type { MySiteRecord } from './types.js';
   import MySitesScreen from './MySitesScreen.svelte';
   import BuilderStripeGate from './BuilderStripeGate.svelte';
-  import { allDraftText, claimDeviceDrafts, draftChange, dropDraft, listDrafts, readDraft, rememberMadeFrom, saveDraft, siteMadeFrom, type SiteLinkOrigin } from './site-drafts.js';
+  import { allDraftText, changeDraft, claimDeviceDrafts, draftChange, dropDraft, listDrafts, readDraft, rememberMadeFrom, saveDraft, siteMadeFrom, type SiteLinkOrigin } from './site-drafts.js';
   import { readSiteLink, type PreparedSite } from '@woco/shared/site/site-link';
-  import { isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksToAgree, siteFromLink, type Place } from './prepared-site.js';
+  import { afterAgreeing, isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksToAgree, picturesLeft, siteFromLink, type Place } from './prepared-site.js';
   import LinkSiteNote from './LinkSiteNote.svelte';
   import SiteLinkBox from './SiteLinkBox.svelte';
   import { replaceRoute } from '../../router/router.svelte.js';
-  import { applySiteEdit, findPart, type SiteEdit } from '../../components/site/layout/site-edit.js';
-  import { addSitePhoto } from './add-photo.js';
+  import { applySiteEdit, findPart, leaveOut, type SiteEdit } from '../../components/site/layout/site-edit.js';
+  import { addSiteLogo, addSitePhoto, photosComing } from './add-photo.js';
   import { History } from './history.js';
   import { isOwnPreview, openPreviewTab, previewOrigin } from './preview-windows.js';
   import { forgetUnusedPhotos, isHeld, loadHeldPhotos, previewPhotos, uploadHeldPhotos } from './held-photos.svelte.js';
@@ -132,7 +132,7 @@
   onDestroy(() => publishAbort?.abort());
   /** Left, or taken off the screen by a sign-in that cannot organise yet: nothing goes out from here any more. */
   let gone = false;
-  onDestroy(() => { gone = true; });
+  onDestroy(() => { keepUnsaved(); gone = true; });
   /** What the last deploy did with this site's sub-ENS name. The name update is
    *  fire-and-forget on the server, so a skip used to leave no trace anywhere
    *  the organiser could see it (#484). */
@@ -235,7 +235,10 @@
   });
 
   /** Put a site on screen as the one being worked on. */
+  /** Which design is on screen, for work that ends later. Not its id: the first Publish gives it another. */
+  let design = $state(0);
   function show(next: Site, events: SiteEventEntry[], origin: SiteLinkOrigin | null = null) {
+    design++;
     site = next;
     siteEvents = events;
     fromLink = origin;
@@ -283,7 +286,13 @@
   /** Addresses from the link that its buttons still lead to and nobody has agreed to. */
   const outsideToCheck = $derived(linksToAgree(site, fromLink));
   let addressesUrged = $state(0);
-  const linkToDo = $derived(fromLink ? leftToDo(site, siteEvents) : []);
+  const linkToDo = $derived(fromLink ? leftToDo(site, siteEvents, fromLink.seen) : []);
+  /** What Leave out took away, until something else on the pages changes. */
+  let leftOut = $state.raw<{ design: number; words: string; pages: Site['pages']; left: string } | null>(null);
+  const canPutBack = $derived(leftOut !== null && leftOut.design === design && leftOut.left === JSON.stringify(site.pages));
+  const linkPictures = $derived(picturesLeft(site));
+  const linkLeft = $derived(!fromLink || (fromLink.hidden && outsideToCheck.length === 0) ? 0
+    : linkToDo.length + linkPictures.boxes.length + (linkPictures.logo ? 1 : 0) + (outsideToCheck.length > 0 ? 1 : 0));
   /** The website `owner` published from a link. The id is noted before the first save, which may yet fail. */
   function publishedFrom(owner: string, linkId: string): string | null {
     const made = siteMadeFrom(owner, linkId);
@@ -352,12 +361,31 @@
     if (auth.isConnected && auth.parent) void loadMySites(auth.parent.toLowerCase());
   }
 
-  function showPlace(place: Place) {
-    if ('tab' in place) tab = place.tab;
-    else {
+  async function showPlace(place: Place) {
+    if ('section' in place) {
       tab = 'pages';
+      const page = place.item && site.pages.find((p) => p.sections.some((s) => s.id === place.section))?.slug;
+      if (page) { // a box on the page is shown on the page
+        openSection = { id: place.section, pageOnly: true };
+        toShow = { page, item: place.item! };
+        if (canvasWide) canvasCollapsed = false;
+        else mobilePreviewOpen = true;
+        return;
+      }
       openSection = { id: place.section };
+      return;
     }
+    tab = place.tab;
+    await tick();
+    // The list stands above the tab, so on a small screen a change of tab alone shows nothing.
+    document.getElementById(place.elsewhere ? 'events-elsewhere' : 'builder-tab')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
+
+  async function showLeft() {
+    mobilePreviewOpen = false;
+    await tick();
+    document.getElementById('link-note')?.scrollIntoView({ block: 'start' });
+    document.getElementById('link-note-heading')?.focus({ preventScroll: true });
   }
 
   /** Signed in with a link's design on screen, untouched: the account's own copy of that link takes its place. */
@@ -529,7 +557,50 @@
   }
 
   let openPage = $state<string | undefined>();
-  let openSection = $state<{ id: string } | null>(null);
+  let openSection = $state<{ id: string; pageOnly?: boolean } | null>(null);
+  let toShow = $state<{ page: string; item: string } | null>(null);
+  /**
+   * A picture takes a while to be made ready, and the website it was picked for may have left the
+   * screen by then, or been read again after a sign-in or a change in another tab. It goes into that
+   * one all the same. False: that website, or the place in it, is not there any more.
+   */
+  function lander(): (put: (on: Site) => boolean) => boolean {
+    const was = { design, owner: draftOwner, siteId: site.siteId };
+    return (put) => {
+      const same = design === was.design || (site.siteId === was.siteId && (!was.owner || was.owner === draftOwner));
+      if (same && screen === 'builder' && !gone) {
+        const landed = put(site);
+        if (landed) showNow();
+        return landed;
+      }
+      const landed = changeDraft(was.owner ? [was.owner] : [draftOwner, ''], was.siteId, put);
+      draftsVersion++;
+      return landed;
+    };
+  }
+  function galleryAdder(id: string): (ref: string) => boolean {
+    const land = lander();
+    return (ref) => land((on) => {
+      const s = on.pages.flatMap((p) => p.sections).find((x) => x.id === id);
+      if (s?.type !== 'gallery') return false;
+      s.images = [...s.images, { ref, alt: '' }];
+      return true;
+    });
+  }
+  /** Into a photo box of the design on screen, or as its logo. */
+  async function putPicture(box: string, file: File): Promise<void> {
+    const land = lander();
+    const ref = box === 'logo' ? await addSiteLogo(file) : await addSitePhoto(file, { canUpload: stripeVerified === true, gatewayUrl });
+    const landed = land((on) => {
+      if (box === 'logo') { on.theme.logoSwarmRef = ref; return true; }
+      const part = findPart(on, box);
+      if (part?.kind !== 'image') return false;
+      part.ref = ref;
+      part.alt ||= file.name.replace(/\.[^.]+$/, '').slice(0, 160);
+      return true;
+    });
+    if (!landed) throw new Error('That picture was not added. Add it again.');
+  }
   async function onSiteEdit(edit: SiteEdit, say: (text: string) => void): Promise<void> {
     if (edit.op === 'undo' || edit.op === 'redo') return stepBack(edit.op === 'redo');
     if (edit.op === 'open') {
@@ -540,15 +611,9 @@
       return;
     }
     if (edit.op === 'photo') {
-      if (!(edit.file instanceof File)) return;
-      const forSite = site.siteId;
+      if (!(edit.file instanceof File) || edit.item === 'logo') return; // the page asks for its own boxes only
       try {
-        const ref = await addSitePhoto(edit.file, { canUpload: stripeVerified === true, gatewayUrl });
-        const part = site.siteId === forSite ? findPart(site, edit.item) : null;
-        if (part?.kind !== 'image') return;
-        part.ref = ref;
-        part.alt ||= edit.file.name.replace(/\.[^.]+$/, '').slice(0, 160);
-        showNow();
+        await putPicture(edit.item, edit.file);
       } catch (err) {
         say(err instanceof Error && err.message ? err.message : 'Could not add that photo');
       }
@@ -581,7 +646,7 @@
     if (typeof window === 'undefined') return;
     const mq = window.matchMedia('(min-width: 1100px)');
     canvasWide = mq.matches;
-    const onchange = (e: MediaQueryListEvent) => { canvasWide = e.matches; };
+    const onchange = (e: MediaQueryListEvent) => { canvasWide = e.matches; if (e.matches) mobilePreviewOpen = false; };
     mq.addEventListener('change', onchange);
     return () => mq.removeEventListener('change', onchange);
   });
@@ -733,6 +798,7 @@
 
   async function handlePublish() {
     if (publishState === 'publishing' || subEnsPointing || publishArming) return;
+    if (photosComing() > 0) return showPublishError(new Error('a picture is still being added. Publish again in a moment.'));
     if (outsideToCheck.length > 0) {
       addressesUrged++;
       return;
@@ -842,13 +908,18 @@
       stillThatSite();
       // One copy for every step below: a change made from here on belongs to the next publish.
       const sent = { site: $state.snapshot(site) as Site, events: $state.snapshot(siteEvents) as SiteEventEntry[] };
+      // Without a feed signer the settings have no room for the addresses its events keep.
+      const read = feedSigner ? await (await import('../../api/site-events.js')).readSiteEvents(sent.site, sent.events) : null;
+      if (read && !read.ok) throw read.code === 'STRIPE_VERIFICATION_REQUIRED' ? new StripeVerificationNeeded(read.error) : new Error(read.error);
+      stillThatSite();
+      if (read?.data) sent.site.eventNames = site.eventNames = read.data.names;
       const feedRes = await publishSite(sent.site, sent.events, feedSigner, gatewayUrl, retry);
       publishWaitNote = '';
       if (feedRes.code === 'STRIPE_VERIFICATION_REQUIRED') throw new StripeVerificationNeeded(feedRes.error);
       if (!feedRes.ok) throw new Error(feedRes.error ?? 'Publish failed');
 
       // parentAddress: build the site here on the shared runtime (#1032); the server checks it.
-      const deployRes = await deploySite(sent.site.siteId, { apiUrl: API_URL, gatewayUrl, wocoAppUrl: WOCO_APP_URL, site: sent.site, parentAddress: auth.parent }, feedSigner, retry);
+      const deployRes = await deploySite(sent.site.siteId, { apiUrl: API_URL, gatewayUrl, wocoAppUrl: WOCO_APP_URL, site: sent.site, events: read?.data?.copies, parentAddress: auth.parent }, feedSigner, retry);
       publishWaitNote = '';
       if (!deployRes.ok || !deployRes.data) {
         if (deployRes.code === 'BATCH_PURCHASE_REQUIRED') throw new BatchPurchaseNeeded();
@@ -1190,12 +1261,16 @@
     tab = 'brand';
   }
 
-  function goToMySites() {
-    if (publishPressed) return;
-    // A design from a link is theirs once they go back to their list, changed or not.
-    if (fromLink && savedAs) {
+  /** A design from a link is theirs once they have opened it, changed or not, however they leave it; and one a picture is still coming to has to be kept for it. */
+  function keepUnsaved() {
+    if (screen === 'builder' && savedAs && (fromLink || photosComing() > 0)) {
       draftUnsaved = !saveDraft(draftOwner, $state.snapshot(site) as Site, $state.snapshot(siteEvents), undefined, $state.snapshot(fromLink));
     }
+  }
+
+  function goToMySites() {
+    if (publishPressed) return;
+    keepUnsaved();
     leaveLink();
     // Refresh the card of a site WoCo holds; an unpublished one is listed from its draft.
     if (mySites.some((r) => r.siteId === site.siteId)) {
@@ -1250,7 +1325,7 @@
 
 <svelte:window onkeydown={onUndoKey} onstorage={onOtherTab} />
 
-<div class="builder" class:canvas-collapsed={canvasCollapsed}>
+<div class="builder" inert={mobilePreviewOpen && screen === 'builder'} class:canvas-collapsed={canvasCollapsed} style:--tab-bar={`${tabBarH}px`}>
   {#if !auth.ready}
     <!-- Auth restoring from IndexedDB — avoid flashing the sign-in screen -->
     <div class="auth-loading" aria-label="Loading…"></div>
@@ -1385,12 +1460,23 @@
     {#if fromLink && (!fromLink.hidden || outsideToCheck.length > 0)}
       <LinkSiteNote
         todo={linkToDo}
+        pictures={linkPictures}
         outside={outsideToCheck}
         unread={fromLink.unread}
         madeBefore={!!madeBefore}
         urge={addressesUrged}
         onshow={showPlace}
-        onagree={() => { if (fromLink) fromLink.outside = []; }}
+        onpicture={putPicture}
+        onleaveout={(box, words) => {
+          const pages = $state.snapshot(site.pages) as Site['pages'];
+          leaveOut(site, box);
+          leftOut = { design, words, pages, left: JSON.stringify(site.pages) };
+          showNow();
+        }}
+        leftOut={canPutBack ? leftOut!.words : null}
+        onputback={() => { if (leftOut) site.pages = leftOut.pages; leftOut = null; showNow(); }}
+        onseen={(check) => { if (fromLink) fromLink.seen = [...(fromLink.seen ?? []), check]; }}
+        onagree={() => { if (fromLink) fromLink.outside = afterAgreeing(fromLink, outsideToCheck); }}
         onopenmade={() => { if (madeBefore) openMadeSite(madeBefore); }}
         onhide={() => { if (fromLink) fromLink.hidden = true; }}
       />
@@ -1444,7 +1530,7 @@
     {/if}
 
     <!-- Tab content -->
-    <div class="tab-content">
+    <div class="tab-content" id="builder-tab">
       {#if tab === 'template'}
         <div class="from-ai rail"><SiteLinkBox /></div>
         <TemplateTab
@@ -1454,7 +1540,7 @@
       {:else if tab === 'brand'}
         <BrandTab bind:site {gatewayUrl} />
       {:else if tab === 'pages'}
-        <PagesTab bind:site {gatewayUrl} canUpload={stripeVerified === true} bind:page={openPage} open={openSection} />
+        <PagesTab bind:site {gatewayUrl} canUpload={stripeVerified === true} bind:page={openPage} open={openSection} {galleryAdder} />
       {:else if tab === 'nav'}
         <NavTab bind:site />
       {:else if tab === 'events'}
@@ -1463,6 +1549,11 @@
           {siteEvents}
           published={!!feedHash || publishState === 'done'}
           onsiteeventschange={(ev) => siteEvents = ev}
+          outsideEvents={site.outsideEvents ?? []}
+          {design}
+          onoutsidechange={(ev, begunOn) => { if (design === begunOn) site.outsideEvents = ev.length > 0 ? ev : undefined; }}
+          gateway={gatewayUrl}
+          addPhoto={(file) => addSitePhoto(file, { canUpload: stripeVerified === true, gatewayUrl })}
         />
       {:else if FEATURES.shopAllowed && tab === 'shop'}
         <ShopTab
@@ -1518,6 +1609,8 @@
           photos={canvasPhotos}
           onedit={onSiteEdit}
           page={openPage}
+          show={toShow}
+          onshown={() => { toShow = null; }}
           onopenfull={openPreview}
           onminimize={() => setCanvasCollapsed(true)}
         />
@@ -1542,7 +1635,11 @@
     photos={canvasPhotos}
     onedit={onSiteEdit}
     page={openPage}
+    show={toShow}
+    onshown={() => { toShow = null; }}
     onclose={() => (mobilePreviewOpen = false)}
+    left={linkLeft}
+    onleft={showLeft}
     onopenfull={openPreview}
   />
 {/if}
@@ -1978,6 +2075,8 @@
     font-size: 0.8125rem;
     color: #ef4444;
   }
+
+  #builder-tab { scroll-margin-top: var(--tab-bar); }
 
   /* Tab content — a named container so tabs (PagesTab) can adapt to the rail's
      width, not the viewport's. */

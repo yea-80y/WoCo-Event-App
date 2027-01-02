@@ -34,6 +34,6 @@ test("a single-event page states its baked canonical as the Event's url, or none
 test("the runtime says when the event is cancelled, and describes it as the bake does", () => {
   const page = code(read("lib/components/site/EventPage.svelte"));
   assert.match(page, /cancelled: !!ev\.cancelledAt,/);
-  assert.match(page, /setMetaDescription\(eventMetaDescription\(ev, EVENT_DESCRIPTION_MAX - 1\)\)/);
+  assert.match(page, /setMetaDescription\(eventMetaDescription\(shown, EVENT_DESCRIPTION_MAX - 1\)\)/);
   assert.match(page, /setJsonLd\(\s*"event",/, "the id the baked block carries (data-woco-seo=\"event\"), so it is replaced, not doubled");
 });

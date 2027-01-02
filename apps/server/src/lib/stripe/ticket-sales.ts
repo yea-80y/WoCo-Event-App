@@ -902,6 +902,17 @@ export function movedSlots(onChainEventId: string, contract: string): Map<number
   return out;
 }
 
+/** The same for every ticket of the event, with the address our record has: for when nobody can say which are being moved. */
+export function issuedSlots(onChainEventId: string, contract: string): Map<number, { owner: string; root: string | null }> {
+  ensureLoaded();
+  const id = onChainEventId.toLowerCase(), key = contract.toLowerCase(), out = new Map<number, { owner: string; root: string | null }>();
+  for (const sale of Object.values(store)) {
+    if (sale.onChainEventId !== id || sale.contract !== key) continue;
+    for (const slot of liveSlots(sale)) out.set(slot, { owner: ownerIn(sale, slot) ?? "", root: sale.orderRef ?? null });
+  }
+  return out;
+}
+
 /** How many times a ticket of this event has changed sale: goes up on every resale, even of one ticket twice. */
 export function moveCount(onChainEventId: string, contract: string): number {
   ensureLoaded();

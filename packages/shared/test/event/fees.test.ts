@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import {
   calculateBuyerFees, CURRENCY_SYMBOLS, headlinePrice, headlinePriceRange,
   coverFeeMinor, cardOrderAmounts, cardOrderAmountsMulti, acceptedCoverFeeRates, bookingFeeMode, platformFeeMinor,
-  wellFormedCoverFeeRates,
+  wellFormedCoverFeeRates, resalePayment,
 } from "../../src/event/fees.js";
 import { BUYER_FEE_FLOOR_PCT, FEATURES, COVER_FEE_RATES, ACCEPTED_COVER_FEE_RATES, STRIPE_UK_STANDARD_CARD } from "../../src/features.js";
 import type { PaymentConfig, CoverFeeRates } from "../../src/event/types.js";
@@ -198,6 +198,19 @@ test("cover mode headline and receipt: fee included and labelled without a perce
   assert.equal(r.cardTotal, "£21.17");
   assert.equal(calculateBuyerFees(payment({ feePassedToCustomer: true, buyerFeePercent: 10 }), 1)!.feeRowLabel, "Booking fee (10%)");
   assert.equal(calculateBuyerFees(payment(), 1)!.feeRowLabel, null);
+});
+
+test("a resold ticket's buyer pays the booking fee: the organiser's own, or the one that covers this sale's fees", () => {
+  const absorbed = payment({ feePassedToCustomer: false }), pct = payment({ feePassedToCustomer: true, buyerFeePercent: 7 }), cover = payment({ feePassedToCustomer: true, coverFees: { stripeBp: 100, stripeFixedMinor: 1, radarMinor: 0 } });
+  for (const p of [absorbed, payment(), payment({ coverFees: { stripeBp: 1, stripeFixedMinor: 1, radarMinor: 0 } })]) {
+    const a = cardOrderAmounts(resalePayment(p), 1000, 2);
+    assert.deepEqual([a.mode, a.subtotalMinor, a.bookingFeeMinor], ["cover", 2000, coverFeeMinor(2000, COVER_FEE_RATES)]);
+    // Two sales of one seat leave the organiser no less than one.
+    assert.ok(acceptedCoverFeeRates(resalePayment(p).coverFees), "checkout takes the rates it is priced with");
+  }
+  assert.deepEqual([resalePayment(pct), resalePayment(cover)], [pct, cover]);
+  assert.equal(absorbed.feePassedToCustomer, false, "the organiser's own sales keep their setting");
+  assert.equal(headlinePrice(resalePayment(absorbed))!.feeLabel !== null, true, "the page names the fee");
 });
 
 test("cover rates only count with the booking fee on, and only accepted sets are accepted", () => {

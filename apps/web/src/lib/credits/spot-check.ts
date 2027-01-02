@@ -48,6 +48,7 @@ import {
 } from "@woco/shared";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { WOCO_GATEWAY_URL } from "../swarm/gateways.js";
+import { swarmFetch } from "../swarm/own-node.js";
 import { buildEnv } from "../build-env.js";
 
 /** Long enough for a cold network search, short enough that a stuck read does
@@ -111,7 +112,7 @@ export async function spotCheckLeaf(
   opts: { gateway?: string; fetchImpl?: typeof fetch; signal?: AbortSignal } = {},
 ): Promise<SpotCheck> {
   const gateway = opts.gateway ?? (buildEnv(() => import.meta.env.VITE_GATEWAY_URL as string | undefined) || WOCO_GATEWAY_URL);
-  const doFetch = opts.fetchImpl ?? fetch;
+  const doFetch = opts.fetchImpl ?? swarmFetch;
 
   let address: string;
   let identifier: Uint8Array;

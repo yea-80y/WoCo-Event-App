@@ -100,6 +100,7 @@ claims.get("/:eventId/series/:seriesId/claim-status", async (c) => {
         // atomically when allocating a checkout hold.
         available: cancelled ? 0 : physicalAvailable,
         held,
+        onChainEventId: series.onChainEventId,
         ...(cancelled ? { cancelled: true } : resale > 0 ? { resale: { available: resale } } : {}),
         ...((await marketing) ?? {}),
       },

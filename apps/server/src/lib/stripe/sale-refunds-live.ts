@@ -18,7 +18,7 @@ export const liveSaleRefundReads: SaleRefundReads = {
     for await (const r of getStripe().refunds.list({ charge: chargeId, limit: 100 }, { stripeAccount: account })) {
       all.push(r);
     }
-    const resale = resaleRefunds(all, resaleOfRefund);
+    const resale = resaleRefunds(all, (id) => resaleOfRefund(id, account));
     return all.map((r, i) => ({ amount: r.amount, status: r.status, resale: resale[i] }));
   },
 

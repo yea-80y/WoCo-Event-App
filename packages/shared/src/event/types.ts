@@ -673,6 +673,8 @@ export interface SeriesClaimStatus {
   available: number;
   /** Seats currently held by active reservations (informational). */
   held?: number;
+  /** The onchain event these were counted on. */
+  onChainEventId?: string;
   /** The event was cancelled (#644): `available` reads 0 and nothing is on sale. */
   cancelled?: boolean;
   /** Tickets people have put up for resale, sold apart: never in `available`. Absent when there are none. */

@@ -52,11 +52,11 @@
     {#if section.type === 'richText'}
       <RichTextSection {section} />
     {:else if section.type === 'gallery'}
-      <GallerySection {section} {gatewayUrl} />
+      <GallerySection {section} {gatewayUrl} {editing} />
     {:else if section.type === 'image'}
       <ImageSection {section} {gatewayUrl} />
     {:else if section.type === 'eventsGrid'}
-      <EventsGridSection {section} {site} {apiUrl} />
+      <EventsGridSection {section} {site} {apiUrl} {gatewayUrl} />
     {:else if section.type === 'featuredEvent'}
       <FeaturedEventSection {section} {apiUrl} {gatewayUrl} />
     {:else if section.type === 'openingHours'}

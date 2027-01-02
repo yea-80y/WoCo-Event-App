@@ -14,11 +14,13 @@
     canUpload?: boolean;
     /** The page shown here, by address. */
     page?: string;
-    /** A section picked on the preview: its settings open. */
-    open?: { id: string } | null;
+    /** A section picked on the preview: its settings open, or only the page it is on. */
+    open?: { id: string; pageOnly?: boolean } | null;
+    /** What puts a photo in a gallery, wherever that is by the time the photo is ready. */
+    galleryAdder: (id: string) => (ref: string) => boolean;
   }
 
-  let { site = $bindable(), gatewayUrl, canUpload = false, page = $bindable(), open = null }: Props = $props();
+  let { site = $bindable(), gatewayUrl, canUpload = false, page = $bindable(), open = null, galleryAdder }: Props = $props();
 
   // ── State ─────────────────────────────────────────────────────────────────────
   let selectedPageIdx = $state(0);
@@ -36,6 +38,7 @@
       const at = site.pages.findIndex((p) => p.sections.some((s) => s.id === id));
       if (at < 0) return;
       selectedPageIdx = at;
+      if (open?.pageOnly) return;
       expandedSectionId = id;
       void tick().then(() => document.getElementById(`section-${id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
     });
@@ -129,7 +132,6 @@
   function patchSection(i: number, patch: Record<string, unknown>) {
     Object.assign(site.pages[pi].sections[i], patch);
   }
-
   function toggleExpand(id: string) {
     expandedSectionId = expandedSectionId === id ? null : id;
   }
@@ -345,6 +347,7 @@
                 <SectionEditor
                   section={sec}
                   onpatch={(patch) => patchSection(i, patch)}
+                  galleryAdder={() => galleryAdder(sec.id)}
                   {gatewayUrl}
                   {canUpload}
                 />
@@ -574,6 +577,8 @@
 
   /* ── Section card ── */
   .section-card {
+    /* Clear of the builder's own bar above and the app's below. */
+    scroll-margin-block: calc(var(--tab-bar, 0px) + 0.5rem) 5rem;
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     overflow: hidden;

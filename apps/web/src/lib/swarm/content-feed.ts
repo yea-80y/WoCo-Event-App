@@ -177,10 +177,10 @@ function knownChunkProbe(
     const key = idHex(id);
     const seen = found.get(key);
     if (seen) return seen;
-    let outcome = await probeSoc(owner, id, { thorough, gatewayUrl: route.gatewayUrl });
+    let outcome = await probeSoc(owner, id, { ...route, thorough });
     if (!thorough && outcome.status === "absent" && known(id)) {
       countEscalation();
-      outcome = await probeSoc(owner, id, { thorough: true, gatewayUrl: route.gatewayUrl });
+      outcome = await probeSoc(owner, id, { ...route, thorough: true });
       // Only a definite answer drops the hint: "could not ask" keeps it.
       if (outcome.status === "absent") onGone(id);
     }
@@ -291,7 +291,7 @@ export async function writeContentFeed(args: {
     // Etherna-stamped feed — the head this writer just wrote may sit only there
     // for a few seconds — and answers unavailable (→ refuse below) rather than
     // absent when Etherna cannot be asked (#156).
-    const read: SocChunkProbe = (id) => probeSoc(owner, id, { thorough: true, gatewayUrl: args.route.gatewayUrl });
+    const read: SocChunkProbe = (id) => probeSoc(owner, id, { ...args.route, thorough: true });
     const hint = args.versionHint ?? readVersionHint(owner, args.topic) ?? 0;
     const { latest, clean, hintGiven, hintValidated } =
       await resolveLatestSocVersion(read, (v) => versionedSocIdentifier(base, v), hint);
@@ -505,7 +505,7 @@ export async function readContentFeedAtVersion<T>(
   }
   const { probeSoc } = await import("./probe-soc.js");
   const owner = (ownerAddress.startsWith("0x") ? ownerAddress.slice(2) : ownerAddress).toLowerCase();
-  const read: SocChunkProbe = (id) => probeSoc(owner, id, { thorough: opts.thorough, gatewayUrl: opts.route.gatewayUrl });
+  const read: SocChunkProbe = (id) => probeSoc(owner, id, { ...opts.route, thorough: opts.thorough });
   const base = contentFeedSocIdentifier(topic);
 
   const asm = await assembleContentFeed(

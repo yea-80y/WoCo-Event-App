@@ -12,6 +12,7 @@ import type { SeatLedger } from "@woco/shared/seating/chain";
 import type { SeriesSummary } from "@woco/shared";
 import { LEDGER_CHAIN_ID, chainReadRpcUrls } from "../chain/read-rpc.js";
 import { WOCO_GATEWAY_URL } from "../swarm/gateways.js";
+import { swarmFetch } from "../swarm/own-node.js";
 
 export interface SeatLedgerSource {
   ledger: SeatLedger;
@@ -59,7 +60,7 @@ export function seatMapFor(eventId: string, series: SeriesSummary, apiUrl: strin
             swarmManifestRef: series.swarmManifestRef, seating: series.seating,
           },
           {
-            fetch: (input, init) => fetch(input, init), gatewayUrl: WOCO_GATEWAY_URL, rpcUrls: src.rpcUrls, apiUrl,
+            fetch: swarmFetch, gatewayUrl: WOCO_GATEWAY_URL, rpcUrls: src.rpcUrls, apiUrl,
             chainId: src.ledger.chainId, ledger: src.ledger.address,
           },
         );

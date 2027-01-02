@@ -1,11 +1,12 @@
 <script lang="ts">
-  import type { SiteEventEntry, EventDirectoryEntry } from "@woco/shared";
+  import type { SiteEventEntry, EventDirectoryEntry, OutsideEvent } from "@woco/shared";
   import { getMyEventsSWR } from "../../../api/creator-cache.js";
   import { addSiteEvent, removeSiteEvent } from "../../../api/sites.js";
   import { auth } from "../../../auth/auth-store.svelte.js";
   import { loginRequest } from "../../../auth/login-request.svelte.js";
   import { navigate } from "../../../router/router.svelte.js";
   import ImportUrlPanel, { type ImportPreview } from "../../events/ImportUrlPanel.svelte";
+  import OutsideEvents from "./OutsideEvents.svelte";
   import { onMount } from "svelte";
 
   interface Props {
@@ -16,9 +17,14 @@
      *  site keeps toggles local and persists them on the first publish. */
     published: boolean;
     onsiteeventschange: (events: SiteEventEntry[]) => void;
+    outsideEvents: OutsideEvent[];
+    design: number;
+    onoutsidechange: (events: OutsideEvent[], begunOn: number) => void;
+    gateway: string;
+    addPhoto: (file: File) => Promise<string>;
   }
 
-  let { siteId, siteEvents, published, onsiteeventschange }: Props = $props();
+  let { siteId, siteEvents, published, onsiteeventschange, outsideEvents, design, onoutsidechange, gateway, addPhoto }: Props = $props();
 
   type LoadState = "loading" | "ready" | "unauth" | "error";
 
@@ -82,8 +88,10 @@
 
   onMount(loadEvents);
 
-  async function signIn() {
-    if (await loginRequest.request({ context: "creator" })) await loadEvents();
+  async function signIn(): Promise<boolean> {
+    const ok = await loginRequest.request({ context: "creator" });
+    if (ok) await loadEvents();
+    return ok;
   }
 
   // ── URL import: stash to sessionStorage + navigate to the creator's new-event page ─
@@ -191,8 +199,7 @@
     <div class="header-text">
       <h2 class="tab-title">Site Events</h2>
       <p class="tab-desc">
-        Choose which of your events appear on this site. Toggle <span class="star-inline">★</span> to feature an event
-        in <code>featuredEvent</code> sections and <code>eventsGrid mode: featured</code>.
+        Choose which of your events show on this website. Press <span class="star-inline">★</span> on the ones to feature.
         {#if published}Changes go live on your site within a minute — no need to republish.{/if}
       </p>
     </div>
@@ -202,7 +209,7 @@
   </div>
 
   <!-- URL import: stashes preview + navigates to /creator/events/new -->
-  <ImportUrlPanel applyLabel="Create event from this →" onapply={createFromImport} />
+  <ImportUrlPanel applyLabel="Create event from this →" onapply={createFromImport} linkOnly={loadState === "unauth"} />
 
   {#if loadState === "loading"}
     <div class="state-box">
@@ -307,6 +314,9 @@
       </div>
     </div>
   {/if}
+
+  <OutsideEvents {design} events={outsideEvents} own={myEvents.filter((e) => inSite.has(e.eventId))}
+    onsell={(e) => createFromImport({ name: e.title, description: "", startDate: e.starts, location: e.place ?? "", imageUrl: "" })} canRead={auth.isConnected} {signIn} {gateway} {addPhoto} onchange={onoutsidechange} />
 </div>
 
 <style>
