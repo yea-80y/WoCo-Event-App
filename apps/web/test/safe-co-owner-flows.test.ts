@@ -9,6 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { LAST_OWNER_MESSAGE } from "@woco/shared/safe/calls";
+import { SafeShapeError } from "@woco/shared/safe/owner-read";
 import {
   appOwnerAddress,
   appOwnerSigner,
@@ -348,6 +349,18 @@ test("own passkey, WoCo paying: an UNKNOWN outcome after the revoke is passed on
   let n = 0;
   env.readState = async (a) => (n++ === 0 ? read(a) : Promise.reject(new Error("rpc down")));
   await assert.rejects(quiet(() => removeOwnPasskey(host(c, K1, env), async () => {})), SafeOpUnknownError);
+});
+
+test("own passkey: the change landed and only malformed answers follow - not known yet, never 'finish elsewhere'", async () => {
+  const c = deployed([A2, A1]);
+  const env = c.env();
+  const read = env.readState;
+  env.readState = async (...a) => {
+    if (c.log.some((x) => x.kind === "send")) throw new SafeShapeError("the answer is larger than any account state");
+    return read(...a);
+  };
+  await assert.rejects(quiet(() => removeOwnPasskey(host(c, K1, env), async () => {})), SafeOpUnknownError);
+  assert.deepEqual(c.sim.owners, [A2], "it is off the account");
 });
 
 test("own passkey, paying itself: after the revoke a changed account is read again and tried ONCE more, with no sponsor (no session)", async () => {
