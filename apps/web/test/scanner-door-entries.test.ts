@@ -62,6 +62,13 @@ test("pages apply in turn, and the cursor moves", async () => {
   assert.equal(s2.next, p2.next);
 });
 
+test("an entry keeps the code its ticket had; one with none, or nonsense for one, has none", async () => {
+  const code = "0x" + "A1".repeat(20);
+  const s = (await applyDoorEntriesPage(emptyDoorEntries(), page([await add(1, { owner: code }), await add(2), await add(3, { owner: 7 as never })]), ctx)).state;
+  assert.deepEqual([1, 2, 3].map((n) => s.entries.get(`${SERIES} ${n}`)!.owner), [code.toLowerCase(), undefined, undefined]);
+  assert.deepEqual(mergeDoorRoster([], s, () => "0x" + "b2".repeat(20)).map((r) => r.edition), [2, 3]);
+});
+
 test("a removal is final: the entry goes and a later add for it is ignored", async () => {
   const s1 = (await applyDoorEntriesPage(emptyDoorEntries(), page([await add(1), await add(2)]), ctx)).state;
   const s2 = (await applyDoorEntriesPage(s1, page([remove(2)]), ctx)).state;

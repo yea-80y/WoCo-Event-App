@@ -132,12 +132,16 @@ test("the ticket is sold and the last list lands while its seller's code is bein
   assert.equal((await s.scan(await BUYER.qr())).kind, "checked-in");
 });
 
-test("a new code the phone has not heard of: one more look, then the buyer is in and the seller is not", async (t) => {
-  const s = await phone(t, list([SELLER.code], { askFor: "all" }));
-  serve(list([BUYER.code], { askFor: [] }));
-  assert.equal((await s.scan(await BUYER.qr())).kind, "checked-in");
-  const out = await s.scan(await SELLER.qr());
-  assert.ok(out.kind === "rejected" && out.reason === OTHER_CODE_REASON, JSON.stringify(out));
+test("a new code the phone has not heard of: one more look, then whoever has it now is in and whoever had it is not", async (t) => {
+  // Sold on; and given a new code by the organiser where nothing is resold, or after the last list.
+  for (const had of [{ askFor: "all" }, {}, { askFor: [] }] as Array<Partial<CheckinPack>>) {
+    resetWorld();
+    const s = await phone(t, list([SELLER.code], had));
+    serve(list([BUYER.code], had.askFor ? { askFor: [] } : {}));
+    assert.equal((await s.scan(await BUYER.qr())).kind, "checked-in", JSON.stringify(had));
+    const out = await s.scan(await SELLER.qr());
+    assert.ok(out.kind === "rejected" && out.reason === OTHER_CODE_REASON, JSON.stringify(out));
+  }
 });
 
 test("a code that does not match, and no newer list to be had: unsure only where the ticket may have a new holder", async (t) => {
@@ -182,10 +186,17 @@ test("sold on: the seller's name is gone, and a tap on it lets nobody in", async
   // A shared door's list can be behind: the server is told whose name it was, never whose ticket it is now.
   resetWorld();
   admitting();
-  const s = await phone(t, list([null], { doorMode: "several" }));
+  const s = await phone(t, list([null, null, BUYER.code], { doorMode: "several" }));
   await s.manualCheckin({ ...at(1), owner: SELLER.code });
   await s.manualCheckin(at(2));
-  assert.deepEqual(claims().map((c) => c.owner), [SELLER.code, undefined]);
+  await s.manualCheckin(at(3));
+  assert.deepEqual(claims().map((c) => c.owner), [SELLER.code, undefined, undefined]);
+  // However the list writes a code.
+  resetWorld();
+  const q = await phone(t, list([`0x${BUYER.code.slice(2).toUpperCase()}`], { askFor: [] }), false);
+  q.roster = [named("Bo", 1, BUYER.code)];
+  assert.deepEqual(q.attendees.map((r) => r.name), ["Bo"]);
+  assert.equal((await q.manualCheckin(q.attendees[0]!)).kind, "checked-in");
 });
 
 // ── A lost answer ───────────────────────────────────────────────────────────
@@ -238,6 +249,14 @@ test("let in by the server, but the answer never came: the next scan lets them i
     await p.refreshPack();
     assert.equal((await p.scan(await SELLER.qr())).kind, "duplicate");
   }
+  // Nor is a claim still waiting for its answer, when it is not the one that let them in.
+  resetWorld();
+  const r = await phone(t, list([SELLER.code], { askFor: [] }));
+  serve(list([SELLER.code], { askFor: [], checkins: [{ ...at(1), at: new Date().toISOString(), deviceId: (r as unknown as { deviceId: string }).deviceId, method: "scan", claimId: "one", owner: SELLER.code }] }));
+  await r.refreshPack();
+  await db.setPendingClaimId(EV, S, 1, "two");
+  assert.equal((await r.scan(await SELLER.qr())).kind, "duplicate");
+  assert.equal(await db.getPendingClaimId(EV, S, 1), "two");
 });
 
 // ── Evenings ────────────────────────────────────────────────────────────────
