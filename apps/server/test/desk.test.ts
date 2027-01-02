@@ -294,7 +294,10 @@ test("a report deleted on time leaves its kind on what is still hidden, and noth
     assert.equal(reports.handleReportAs(worst.id, "me", "scam", "not one").ok, true);
     closed(worst);
     const before = takedowns.getTakedown(kind, id)!;
+    const another = "3f2b1c9e-1111-4222-8333-000000000000";
+    takedowns.recordTakedown({ kind: "event", id: another, reason: "scam", by: "a command" });
     assert.equal(sweep(), 3);
+    assert.equal(takedowns.getTakedown("event", another)!.also, undefined, "only on what it was about");
     for (const gone of [other, elsewhere, worst.id]) assert.equal(reports.getReport(gone), null);
     takedowns._reloadForTest();
     assert.deepEqual(takedowns.getTakedown(kind, id), { ...before, also: [{ reason: "intimate" }] });
