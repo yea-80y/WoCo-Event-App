@@ -42,14 +42,13 @@
  * Etherna blip stopped at the previous version and called it clean.
  */
 
-import { Signature } from "@ethersphere/bee-js";
+import { socSigner } from "@woco/shared/swarm/soc-signer";
 import {
   FEED_FAMILIES,
   FEED_FAMILY_STORES,
   calculateCacAddress,
   calculateSocAddress,
   encodeSpan,
-  socSignDigest,
   splitStoredSoc,
   SOC_IDENTIFIER_SIZE,
   type FeedFamily,
@@ -142,14 +141,9 @@ export function verifyStoredSoc(
   const { identifier, signature, span, payload } = parts;
   if (bytesToHex(identifier) !== identifierHex.toLowerCase()) return { ok: false, reason: "identifier mismatch" };
   if (bytesToHex(span) !== bytesToHex(encodeSpan(payload.length))) return { ok: false, reason: "span does not match payload" };
-  let recovered: string;
-  try {
-    const digest = socSignDigest(identifier, calculateCacAddress(span, payload));
-    recovered = new Signature(signature).recoverPublicKey(digest).address().toHex().toLowerCase().replace(/^0x/, "");
-  } catch {
-    return { ok: false, reason: "signature malformed" };
-  }
-  if (recovered !== ownerHex.toLowerCase()) return { ok: false, reason: "signature does not recover to owner" };
+  const signer = socSigner(identifier, calculateCacAddress(span, payload), signature);
+  if (signer === null) return { ok: false, reason: "signature malformed" };
+  if (signer !== ownerHex.toLowerCase()) return { ok: false, reason: "signature does not recover to owner" };
   return { ok: true, parts };
 }
 
