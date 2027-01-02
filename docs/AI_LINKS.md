@@ -1,13 +1,12 @@
 # AI by link
 
-A person asks their own AI (Claude, ChatGPT, any other) to prepare something on WoCo. The AI reads
-`https://woco.eth.limo/ai.txt` (the front page's text points to it, and `/llms.txt` is the same file), writes what it
-prepared into a link and hands that back. The person opens the
-link, checks and edits it, and publishes with their own passkey. There is no AI on our side, no connector and
-no account for the AI.
+A person asks their own AI (Claude, ChatGPT, any other) to prepare something on WoCo: "Use the WoCo app, woco.eth.limo, to
+make my website". The front page's text sends the AI to the page for the job, so nobody has to name a file: `/ai.txt` for an
+event or a website (`/llms.txt` is the same), `/email.txt` for an email, `/passkey.txt` for somebody stuck signing in. It writes what it
+prepared into a link and hands that back. The person opens the link, checks and edits it, and publishes with their own
+passkey. There is no AI on our side, no connector and no account for the AI.
 
-The file covers two jobs, an event and a website, and points to a page of its own for a third, an email. It opens with how to go about either (owner, 31 December 2026): read
-what the person sent, ask for all that is missing in one short message with the plan in it, then make the link. Facts are
+`ai.txt` covers two jobs, an event and a website. It opens with how to go about either (owner, 31 December 2026): read what the person sent, ask for all that is missing in one short message with the plan in it, then make the link. Facts are
 asked for and never guessed; matters of taste are suggested. For events already on sale somewhere else it asks which stay
 there and which move to WoCo.
 

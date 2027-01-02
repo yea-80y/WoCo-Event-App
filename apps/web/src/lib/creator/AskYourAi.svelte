@@ -4,12 +4,13 @@
   let { about }: Props = $props();
 
   const JOBS = {
-    event: { page: "ai.txt", ask: "prepare my event", does: "prepare" },
-    website: { page: "ai.txt", ask: "make my website", does: "design" },
-    email: { page: "email.txt", ask: "write an email to my customers", does: "write" },
+    event: { ask: "prepare my event", does: "prepare" },
+    website: { ask: "make my website", does: "design" },
+    email: { ask: "write an email to my customers", does: "write" },
   } as const;
   const job = $derived(JOBS[about]);
-  const ask = $derived(`Read woco.eth.limo/${job.page}, then ${job.ask}. Ask me what you need first.`);
+  // The name alone finds other WoCos; at the address, the front page (index.html) sends an AI to the page for its job.
+  const ask = $derived(`Use the WoCo app, woco.eth.limo, to ${job.ask}. Ask me what you need first.`);
   let copied = $state(false);
 </script>
 

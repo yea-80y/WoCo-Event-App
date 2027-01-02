@@ -79,7 +79,7 @@ test("an earlier send that reached nobody is not called sent", () => {
   assert.match(composer, /list\.filter\(\(j\) => j\.kind === "marketing" && \(j\.sent > 0 \|\| !isBroadcastFinished\(j\)\)\)/);
 });
 
-test("the composer offers one's own AI with the page written for emails", () => {
+test("the composer offers one's own AI, for an email", () => {
   assert.match(composer, /\{:else if !isWritten\(draft\)\}\s*<AiLinkBox about="email" \/>/);
-  assert.match(code("lib/creator/AskYourAi.svelte"), /email: \{ page: "email\.txt", ask: "write an email to my customers", does: "write" \}/);
+  assert.match(code("lib/creator/AskYourAi.svelte"), /email: \{ ask: "write an email to my customers", does: "write" \}/);
 });

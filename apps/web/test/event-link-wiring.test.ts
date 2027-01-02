@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { EMAIL_TXT } from "@woco/shared/ai/email-instructions";
-import { AI_TXT, EVENT_LINK_EXAMPLE } from "@woco/shared/ai/instructions";
+import { AI_TXT, APP_URL, EMAIL_HELP_URL, EVENT_LINK_EXAMPLE, PASSKEY_HELP_URL } from "@woco/shared/ai/instructions";
 import { PASSKEY_HELP_TXT } from "@woco/shared/ai/passkey-help";
 import { EVENT_LINK_ROUTE } from "@woco/shared/event/event-link";
 import { escapeLink } from "../src/lib/browser/in-app-escape.js";
@@ -127,7 +127,16 @@ test("an AI sent to the front page finds the instructions, written out in full",
   const page = code(read("index.html"));
   // What a page reader keeps: neither the head nor a noscript reaches the assistant.
   const kept = page.slice(page.indexOf("<body>")).replace(/<noscript>[\s\S]*?<\/noscript>/g, "");
-  assert.match(kept, />https:\/\/woco\.eth\.limo\/ai\.txt<\/a>/, "the address itself, not a word linking to it");
+  // People only say "woco.eth.limo": this page is what takes an assistant to the right instructions.
+  const sent = [...kept.matchAll(/<p>To ([^<:]*): <a href="([^"]*)" tabindex="-1">([^<]*)<\/a><\/p>/g)].map(([, job, to, shown]) => [job, to, shown]);
+  assert.deepEqual(sent, [
+    ["make an event or a website for someone", `${APP_URL}/ai.txt`],
+    ["write an email to their customers", EMAIL_HELP_URL],
+    ["help someone stuck signing in or making a passkey", PASSKEY_HELP_URL],
+  ].map(([job, to]) => [job, to, to]), "the address itself, not a word linking to it");
+  const ask = read("src/lib/creator/AskYourAi.svelte");
+  assert.match(ask, /`Use the WoCo app, woco\.eth\.limo, to \$\{job\.ask\}\. Ask me what you need first\.`/);
+  assert.doesNotMatch(ask, /\.txt/, "nobody has to know a file's name");
   assert.match(kept, /WoCo World Computer \(WoCo\)/, "the name people give their assistant");
   assert.doesNotMatch(kept, /display: none|\bhidden\b(?!;)|aria-hidden/, "some readers drop what is marked as not shown");
   const main = code(read("src/main.ts"));
