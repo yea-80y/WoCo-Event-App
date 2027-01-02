@@ -6,7 +6,7 @@ prepared into a link and hands that back. The person opens the
 link, checks and edits it, and publishes with their own passkey. There is no AI on our side, no connector and
 no account for the AI.
 
-The file covers two jobs: an event and a website. It opens with how to go about either (owner, 31 December 2026): read
+The file covers two jobs, an event and a website, and points to a page of its own for a third, an email. It opens with how to go about either (owner, 31 December 2026): read
 what the person sent, ask for all that is missing in one short message with the plan in it, then make the link. Facts are
 asked for and never guessed; matters of taste are suggested. For events already on sale somewhere else it asks which stay
 there and which move to WoCo.
@@ -58,6 +58,24 @@ https://woco.eth.limo/#/creator/sites/new?name=...&colours=...&page=/~Home&block
   photos and movement each place needs before it makes the link.
 - **`opening=split`** turns on the builder's own logo opening. A movement is always one we made, chosen by name.
 - The same link always gives the same design, so it can be recognised when it is opened again.
+
+## The email link
+
+```
+https://woco.eth.limo/#/creator/audience/email?from=...&subject=...&text=...&text=...&event=Warehouse%20Night
+```
+
+- **An email to the organiser's contacts, written for them to send.** `packages/shared/src/marketing/email-link.ts` is the one
+  description of it. Words only: no field says who gets it, and none holds HTML, a button or a picture.
+- It opens the composer on the Audience page filled in, with the preview open. Signed out, or before Stripe is verified,
+  it can be read.
+- `event` is a name, matched to one of the organiser's own events still to come. If none or two match, they pick.
+- **Before Send** (`lib/creator/audience/email-checks.ts`): blanks left to fill in, an event that is missing, over or
+  cancelled, a subject already sent in the last week. Every address in the words is listed and has to be agreed to.
+- **Opening it sends nothing.** A link whose email went out from this browser says so, and has to become a new email to
+  go again.
+- Emails not sent yet are kept in the browser, per account (`lib/creator/audience/email-drafts.ts`). A link never replaces one.
+- Its instructions are a page of their own, `woco.eth.limo/email.txt` (`ai/email-instructions.ts`), which `ai.txt` points to.
 
 ## Nothing in a link is trusted
 
