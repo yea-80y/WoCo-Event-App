@@ -55,7 +55,7 @@ test("nobody else does", async () => {
 });
 
 test("every path is behind the lock, one that does not exist too", async () => {
-  const paths = [...new Set(app.routes.map((r) => r.path.replace("*", "anything")))];
+  const paths = [...new Set(app.routes.map((r) => r.path.replaceAll("*", "anything")))];
   assert.ok(paths.includes("/api/me"));
   for (const path of [...paths, "/", "/api/content-reports", "//api/me", "/api/me/", "/%61pi/me"]) {
     for (const method of ["GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD"]) assert.equal((await ask(path, null, CHANGE, method)).status, 401, `${method} ${path}`);
@@ -134,5 +134,5 @@ test("not set up, or half set up, there is no desk, and half is said", () => {
   assert.equal(deskConfig({ ...ENV, DESK_ACCESS_TEAM: "evil.example/x?" }).config, null);
   assert.equal(deskConfig({ ...ENV, PUBLIC_API_BASE: `https://${HOST}` }).config, null, "never on the address every page may call");
   assert.ok(deskConfig({ ...ENV, PUBLIC_API_BASE: "https://events.example.com" }).config);
-  assert.ok(!JSON.stringify(deskHealth(ENV)).includes("example.com"), "health is public");
+  for (const value of Object.values(ENV)) assert.equal(JSON.stringify(deskHealth(ENV)).indexOf(value), -1, "health is public");
 });

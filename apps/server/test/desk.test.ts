@@ -276,6 +276,7 @@ test("who made which event cannot be read: an account needs a command, an event 
   for (const [what, damage] of [
     ["the listings", () => writeFileSync(LISTINGS, "{broken")],
     ["the listings, not there and not restored yet", () => rmSync(LISTINGS)],
+    ["what changed in them meanwhile", () => writeFileSync(join(DATA, "event-listing-state.pending.json"), "{broken")],
     ["the listings, mended beside what changed meanwhile", () => writeFileSync(join(DATA, "event-listing-state.pending.json"), "{}")],
   ] as const) {
     startAgain();
