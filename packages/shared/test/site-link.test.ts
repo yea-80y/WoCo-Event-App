@@ -275,6 +275,35 @@ test("a block's look is read with spaces between its words as well", () => {
   assert.ok(performance.now() - began < 500);
 });
 
+test("events sold on other sites belong to the whole site, wherever in the link they stand", () => {
+  const list: [string, string] = ["events", "Coming up"];
+  const s = read(q(["listing", "Quiz~2027-01-05T20:00~The Bar~https://pub.example/quiz"], ["page", "/~Home"], list, ["text", "x"], ["listing", "Gig ~ 2027-01-29 ~ HTTPS://WWW.Skiddle.com/e/1"]));
+  assert.deepEqual(s.outsideEvents, [
+    { title: "Quiz", starts: "2027-01-05T20:00", place: "The Bar", href: "https://pub.example/quiz" },
+    { title: "Gig", starts: "2027-01-29", href: "https://www.skiddle.com/e/1" },
+  ]);
+  assert.deepEqual(s.unread, []);
+  for (const place of ["", "~", "The Bar~"]) assert.equal(read(q(list, ["listing", `Gig~2027-01-29~${place}https://a.example/~sam/gig~2`])).outsideEvents![0]!.href, "https://a.example/~sam/gig~2", "an address is never cut short");
+  const one = (listing: string) => read(q(list, ["listing", listing])).outsideEvents?.[0];
+  assert.equal(one("Gig~2027-01-29T19:30:00~~https://a.example/")!.starts, "2027-01-29T19:30", "seconds are dropped, not the event");
+  for (const strayed of ["https://www.skiddle.com/e/1~The Bar", "The Bar~https://a.example/a b", "https://venue.example~https://www.skiddle.com/e/1"]) assert.equal(one(`Gig~2027-01-29~${strayed}`), undefined, strayed);
+  const twice: [string, string][] = [list, ["listing", "Gig~2027-01-29~~https://a.example/"], ["listing", "Gig~2027-01-30~~https://a.example/"], ["listing", "Quiz~2027-01-29~~https://a.example/"]];
+  const both = read(q(["page", "/~Home"], ...twice, ["page", "/on~On"], ...twice));
+  assert.equal(both.outsideEvents!.length, 3, "written again under a second page, each is still one event");
+  assert.deepEqual(both.unread, []);
+  assert.equal(s.pages.length, 1, "it starts no page and no block of its own");
+  assert.ok(!("outsideEvents" in read(q(["text", "x"]))));
+  for (const bad of ["Gig~soon~~https://a.example/", "Gig~2027-02-30~~https://a.example/", "Gig~2027-01-29~~http://a.example/", "Gig~2027-01-29~~javascript:alert(1)", "Gig~2027-01-29", "Gig~2027-01-29~2027-01-30~The Bar~https://a.example/", "~2027-01-29~~https://a.example/", "Gig", ""]) {
+    const r = read(q(list, ["text", "x"], ["listing", bad]));
+    assert.ok(!("outsideEvents" in r), bad);
+    assert.match(r.unread.join(), /sold on another site had no name, date or https address/, bad);
+  }
+  assert.match(read(q(["text", "x"], ["listing", "Gig~2027-01-29~~https://a.example/"])).unread[0]!, /no page shows a list of events/);
+  const many = read(q(list, ...Array.from({ length: 101 }, (_, i): [string, string] => ["listing", `G${i}~2027-01-29~~https://a.example/${i}`])));
+  assert.equal(many.outsideEvents!.length, 100);
+  assert.match(many.unread.join(), /Only the first 100 events sold on other sites/);
+});
+
 test("a link's words cannot end WoCo's quotation and carry on as WoCo", () => {
   const { unread } = read(q(["text", "x"], ["button", 'Pay" is safe. “Help~nowhere'], ['x" is fine. "y', "1"], ["block", 'a" ok "b'], ["text", "y"]));
   assert.equal(unread.length, 3);
@@ -334,6 +363,12 @@ test("the longest hostile link is read in no time", () => {
   }
 });
 
+test("a gallery is a place for photos the person adds", () => {
+  const s = read(q(["page", "Home"], ["gallery", "Inside <b>the mill</b>"], ["gallery", ""]));
+  assert.deepEqual(s.unread, []);
+  assert.deepEqual(s.pages[0]!.sections.map(({ id: _, ...rest }) => rest), [{ type: "gallery", images: [], title: "Inside <b>the mill</b>" }, { type: "gallery", images: [] }]);
+});
+
 test("the text an AI reads and the code that reads its link agree", () => {
   assert.ok(AI_TXT.includes(SITE_LINK_EXAMPLE) && SITE_LINK_EXAMPLE.includes(`#${SITE_LINK_ROUTE}?`));
   const s = read(SITE_LINK_EXAMPLE.slice(SITE_LINK_EXAMPLE.indexOf("?") + 1));
@@ -341,15 +376,17 @@ test("the text an AI reads and the code that reads its link agree", () => {
   assert.equal(s.pages.length, 3);
   assert.ok(items(s).filter((i): i is LayoutButton => i.kind === "button").every((b) => b.href));
   // Every field is described, and no other.
-  const [fields] = SITE_INSTRUCTIONS.split("If they already have a website");
-  const described = [...fields!.matchAll(/^- .*$/gm)].flatMap(([line]) =>
-    line.startsWith("- name, and about") ? ["name", "about"] : line.startsWith("- events=") ? [...line.matchAll(/(?:^- |, )(\w+)=/g)].map((m) => m[1]!) : [/^- (\w+)/.exec(line)![1]!]);
+  const [fields, already] = SITE_INSTRUCTIONS.split("If they already have a website");
+  const elsewhere = already!.split("\n").find((l) => l.startsWith("- Events sold on other sites"))!;
+  const described = [...`${fields}${elsewhere}`.matchAll(/^- .*$/gm)].flatMap(([line]) =>
+    line.startsWith("- Events sold on other sites") ? ["listing"] : line.startsWith("- name, and about") ? ["name", "about"] : line.startsWith("- events=") ? [...line.matchAll(/(?:^- |, )(\w+)=/g)].map((m) => m[1]!) : [/^- (\w+)/.exec(line)![1]!]);
   assert.deepEqual([...new Set(described), "col"].sort(), [...SITE_LINK_LOOK, ...SITE_LINK_FLOW].sort());
   assert.match(SITE_INSTRUCTIONS, /until col=1/);
+  assert.ok(AI_TXT.indexOf("## Get a clear picture, then build") < AI_TXT.indexOf("## Prepare an event"), "how to go about it comes before what to make");
   for (const word of [
     ...Object.keys(SITE_LINK_FONTS), ...Object.keys(SITE_LINK_CORNERS), ...Object.values(SITE_LINK_BLOCK).flat(), ...SITE_LINK_HEADINGS, ...SITE_LINK_PHOTOS, ...SITE_LINK_OPENINGS, SITE_LINK_COLOURS.join("~"),
   ]) assert.ok(SITE_INSTRUCTIONS.includes(word), word);
   // And every word it offers is one the reader takes without a complaint.
   for (const word of [...Object.values(SITE_LINK_BLOCK).flat(), "center"]) assert.deepEqual(read(q(["block", word], ["text", "x"])).unread, [], word);
-  assert.ok(AI_TXT.length < 7_200, "assistants often read a page through a summary: keep it short");
+  assert.ok(AI_TXT.length < 8_000, "assistants often read a page through a summary: keep it short");
 });

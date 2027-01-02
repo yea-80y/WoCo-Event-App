@@ -40,10 +40,14 @@ export type VerifyVerdict =
   | { status: "wrong-event"; ticket: TicketQr }
   | { status: "unreadable" };
 
-/** `unread`: the pack could not read this ticket's owner or seat - never a red verdict. */
-export type PackMissCode = "no-owner" | "unknown-series" | "out-of-range" | "unread";
+/**
+ * `unread`: the pack could not read this ticket's owner or seat - never a red verdict.
+ * `other-code`: not the code the pack has for it - a forgery, or a ticket sold on or replaced since.
+ */
+export type PackMissCode = "no-owner" | "unknown-series" | "out-of-range" | "unread" | "other-code";
 
 export const UNREAD_REASON = "This ticket couldn't be checked against the ticket list - scan again";
+export const OTHER_CODE_REASON = "Not valid for this ticket - if it was resold or replaced, only its newest code works";
 export const SEATS_MISSING_REASON = "This scanner's seat list is out of date - scan again in a moment";
 
 /**
@@ -90,7 +94,7 @@ async function verifyV2(series: CheckinSeries, ticket: TicketQr): Promise<Verify
     return { status: "invalid", reason: "Not a genuine ticket", ticket };
   }
   if (recovered.toLowerCase() !== owner.toLowerCase()) {
-    return { status: "invalid", reason: "Not a genuine ticket - it doesn't match the one sold", ticket };
+    return { status: "invalid", reason: OTHER_CODE_REASON, ticket, code: "other-code" };
   }
   // Only now, with the ticket proven genuine: a refund is a fact about a real
   // ticket, so a forged QR for a refunded slot must still read invalid above.

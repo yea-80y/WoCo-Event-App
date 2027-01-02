@@ -52,5 +52,5 @@ test("the organiser area: these pages wait for the account, and offer the sign-i
 
   const tab = read("lib/creator/builder/tabs/EventsTab.svelte").replace(/\s+/g, " ");
   assert.match(tab, /loadState === "unauth"\}.{0,260}<button class="retry-btn" onclick=\{signIn\}>Sign in<\/button>/);
-  assert.match(tab, /if \(await loginRequest\.request\(\{ context: "creator" \}\)\) await loadEvents\(\);/);
+  assert.match(tab, /const ok = await loginRequest\.request\(\{ context: "creator" \}\); if \(ok\) await loadEvents\(\);/);
 });

@@ -44,7 +44,7 @@ export interface DoorDeps {
   codeNow(t: DoorTicket): string | undefined;
   /** Seats of the resale holds there are. */
   held(eventId: string, seriesId: string): number;
-  readable(): boolean;
+  readable(eventId: string): boolean;
   readSale(eventId: string, seriesId: string): Promise<OnSale | null>;
   /** What is up for those holds if this one were not. Null = not known. */
   stockWithout(l: ResaleListing, s: OnSale): number | null;
@@ -76,7 +76,7 @@ export async function letInAtDoor<T>(t: DoorTicket, refused: () => T | null, rec
     // `matched` with nobody buying: it fell through or its record is lost, and either way the ticket is still theirs.
     const code = l ? deps.codeNow(t) : undefined;
     const up = l && (code === undefined || code === l.owner) ? l : null;
-    if (up && !deps.readable()) return { kind: "unsure" };
+    if (up && !deps.readable(t.eventId)) return { kind: "unsure" };
     const held = up?.state === "open" ? deps.held(t.eventId, t.seriesId) : 0;
     const left = held > 0 && sale ? deps.stockWithout(up!, sale) : null;
     if (held === 0 || (left !== null && held <= left)) {

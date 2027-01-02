@@ -135,6 +135,7 @@ export function eachSiteImage(site: Site, visit: (ref: string) => string | void)
     if (put !== undefined) o[k] = put as (typeof o)[K];
   };
   swap(site.theme, "logoSwarmRef");
+  for (const e of Array.isArray(site.outsideEvents) ? site.outsideEvents : []) if (e) swap(e, "imageRef");
   for (const page of site.pages ?? []) {
     for (const s of page.sections ?? []) {
       if (s.type === "hero") swap(s, "bgImageRef");

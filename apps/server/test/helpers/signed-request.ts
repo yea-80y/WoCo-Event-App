@@ -8,7 +8,7 @@ import { SESSION_DOMAIN, SESSION_EXPIRY_MS, SESSION_PURPOSE, SESSION_TYPES } fro
 const sha256Hex = (text: string) => createHash("sha256").update(text, "utf-8").digest("hex");
 
 /** `host` must be in ALLOWED_HOSTS, and `walletLoginAllowed` on (helpers/features.ts). */
-export async function signedRequest(app: Hono, host: string, parent: Wallet, method: string, path: string, payload?: unknown): Promise<Response> {
+export async function signedRequest(app: Hono, host: string, parent: Wallet, method: string, path: string, payload?: unknown, from = "203.0.113.60"): Promise<Response> {
   const session = Wallet.createRandom();
   const nonce = randomUUID();
   const message = {
@@ -32,7 +32,7 @@ export async function signedRequest(app: Hono, host: string, parent: Wallet, met
     method,
     headers: {
       ...(body ? { "Content-Type": "application/json" } : {}),
-      "cf-connecting-ip": "203.0.113.60",
+      "cf-connecting-ip": from,
       "X-Session-Address": session.address,
       "X-Session-Delegation": Buffer.from(JSON.stringify({ message, parentSig })).toString("base64"),
       "X-Session-Sig": await session.signMessage(challenge),

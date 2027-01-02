@@ -59,6 +59,7 @@
     <strong>Send new tickets to a different email</strong>
     <p>
       Every ticket in this order gets a new code, sent to the address below. The old tickets stop working at the door.
+      A scanner with no signal can still accept them until it reconnects.
       Check the buyer against the order first, and only use an address they gave you.
     </p>
     <label class="field">

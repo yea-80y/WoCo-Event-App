@@ -337,7 +337,7 @@ test("the text an AI reads and the code that reads its link agree", () => {
   assert.deepEqual([withGaps.tickets, withGaps.unread], [[plain("Standard", "", 250), plain("Standard", "18", null)], []]);
   assert.ok(EVENT_LINK_LIMITS.description >= 1500);
   assert.match(AI_TXT, /description \(optional, plain text, up to 1500 characters\)/);
-  assert.ok(AI_TXT.indexOf(EVENT_INSTRUCTIONS) + EVENT_INSTRUCTIONS.length < 3_600, "an assistant may only read the start of it");
+  assert.ok(AI_TXT.indexOf(EVENT_INSTRUCTIONS) + EVENT_INSTRUCTIONS.length < 3_900, "an assistant may only read the start of it");
 });
 
 test("nothing a link can hold is refused later by the form or the server", () => {

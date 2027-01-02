@@ -6,7 +6,10 @@ prepared into a link and hands that back. The person opens the
 link, checks and edits it, and publishes with their own passkey. There is no AI on our side, no connector and
 no account for the AI.
 
-The file covers two jobs: an event and a website.
+The file covers two jobs: an event and a website. It opens with how to go about either (owner, 31 December 2026): read
+what the person sent, ask for all that is missing in one short message with the plan in it, then make the link. Facts are
+asked for and never guessed; matters of taste are suggested. For events already on sale somewhere else it asks which stay
+there and which move to WoCo.
 
 ## The event link
 
@@ -48,7 +51,11 @@ https://woco.eth.limo/#/creator/sites/new?name=...&colours=...&page=/~Home&block
 - **A website the person already has** can be remade: the assistant reads it, keeps its pages, words and order, and picks
   the nearest colours and fonts. Tried in December 2026 on two live sites, a shop and a music venue. Assistants read a
   page's words well but often cannot see its colours, so they are told to say they guessed and ask for a screenshot.
-  Photos, the logo and a shop's basket do not come across; events sold on other sites become rows with a button.
+  Photos, the logo and a shop's basket do not come across.
+- **`listing=name~date~place~address`** is an event sold on another site. It belongs to the whole website, not to a place on a
+  page, and shows in every events list beside its WoCo events (docs/SITE_BUILDER.md, "Events on other sites").
+- If the person only likes somebody else's website, the assistant takes its layout and feel, and asks for the words,
+  photos and movement each place needs before it makes the link.
 - **`opening=split`** turns on the builder's own logo opening. A movement is always one we made, chosen by name.
 - The same link always gives the same design, so it can be recognised when it is opened again.
 
@@ -58,7 +65,7 @@ Whoever wrote it is unknown.
 
 - The length is checked first. Every field is then rebuilt from a known name and rule; anything else is ignored.
 - There is no field for payment, payout or fee settings.
-- Every address a website's buttons lead to outside the site is shown to the person, by where it really goes, and
+- Every address a website's buttons and events lead to outside the site is shown to the person, by where it really goes, and
   Publish waits until they agree to them.
 - What cannot be read is left blank and said, never guessed. A ticket type with no number stays blank, and one with
   a single number that could be its price or its count has both blank. Parts we do not read are named.
@@ -84,13 +91,17 @@ Whoever wrote it is unknown.
 ## What the person does with a website
 
 1. **Opens it, signed in or not.** The builder shows the website, with a list of what only they can do: photos, the
-   contact form's email address, which events to show, opening hours to check. It also shows the description search
-   results will use, which is on no page. The list is worked out from the design as it stands (`lib/creator/builder/prepared-site.ts`), so doing something takes it off.
+   contact form's email address, which events to show, the dates of those on other sites, opening hours to check. It also shows the description search
+   results will use, which is on no page. The list is worked out from the design as it stands (`lib/creator/builder/prepared-site.ts`), so doing something takes it off. The logo and each empty photo box stand on their own, with a button that puts the picture straight in.
 2. **Changes anything by hand**, on every page.
 3. **Publishes**, with the same rules as any website: signed in, Stripe verified.
 
-A link never replaces a design. It is kept in the browser once the person changes it or goes back to their list
-(`lib/creator/builder/site-drafts.ts`); until then nothing is stored. The same link opens the same design again
+The list crosses a thing off when the design shows it was done; what the design cannot show, like hours to check, the
+person marks as done.
+
+A link never replaces a design. It is kept in the browser once the person changes it or leaves the builder in any way
+(`lib/creator/builder/site-drafts.ts`); until then nothing is stored. A picture still being made ready goes into the
+website it was picked for, on screen or not, and Publish waits for it. The same link opens the same design again
 with its edits. If it was already published, the person chooses between that website and a second one.
 
 If links do not work where they are, they can paste one, or the AI's whole message, into the box on the events or

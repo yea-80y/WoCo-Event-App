@@ -10,10 +10,10 @@ import { parseTicketQr } from "@woco/shared";
 import { SlidingWindowLimiter } from "../http/rate-limit.js";
 import { errorClass } from "../http/error-class.js";
 import type { TicketSale } from "../stripe/ticket-sales.js";
-import { CARD_LIMIT, CARD_WINDOW_MS, cardUse } from "./card-limit.js";
+import { cardUse } from "./card-limit.js";
 import { confirmEmail, listedEmail, type ResaleEmail, type ResaleEmailInput } from "./emails.js";
 import { CorrectedAddressMissing } from "../ticket-hold/contact.js";
-import { isOver, listingRefusal, maySell, no, resellable, type EligibleDeps, type Refusal, type Resellable } from "./eligible.js";
+import { isOver, listingRefusal, maySell, no, resellable, stoppedForGood, type EligibleDeps, type Refusal, type Resellable } from "./eligible.js";
 import type { ListingFate } from "./resales.js";
 import type { ListedBy, NewListing, ResaleListing } from "./store.js";
 import { LIST_TTL_MS, mintResaleToken, readResaleToken } from "./token.js";
@@ -28,7 +28,8 @@ export interface ListDeps extends EligibleDeps {
   send(to: string, mail: ResaleEmail, context: Record<string, string>): Promise<void>;
   /** The page an email's link opens. */
   linkFor(token: string): string;
-  listingsReadable(): boolean;
+  /** Without an event: every listing there is. */
+  listingsReadable(eventId?: string): boolean;
   listingFor(eventId: string, seriesId: string, slot: number): ResaleListing | null;
   getListing(id: string): ResaleListing | null;
   openListings(): ResaleListing[];
@@ -42,13 +43,17 @@ export interface ListDeps extends EligibleDeps {
   settleWinding(eventId: string, seriesId: string): Promise<void>;
   /** Seats held by buyers who were given listed tickets, and when the last of those holds can have ended. */
   holdsOnReturns(eventId: string, seriesId: string): { seats: number; until: number };
-  /** The tag of the card that paid for this sale (card-limit.ts). Throws on transport. */
-  sellerCard(sale: TicketSale): Promise<string>;
+  /** The records of who bought whose ticket at this event (resales.ts). */
+  resalesReadable(eventId: string): boolean;
+  /** Tickets one card may have resold for one event. Null = no limit, and no card is read. */
+  cardLimit: number | null;
+  /** The tag, at this event, of the card that paid for this sale (card-limit.ts). Throws on transport. */
+  sellerCard(sale: TicketSale, eventId: string): Promise<string>;
   liveListings(): ResaleListing[];
-  soldForCard(tag: string, now: number): Array<{ listingId: string }> | null;
+  soldForCard(tag: string, eventId: string, now: number): Array<{ listingId: string }> | null;
   dropCardTags(now: number): number;
   /** Whether an order has this listing's ticket. Null when that cannot be read. */
-  fateOfListing(id: string): ListingFate | null;
+  fateOfListing(l: Pick<ResaleListing, "id" | "eventId">): ListingFate | null;
 }
 
 const DAY = 24 * 60 * 60_000;
@@ -173,7 +178,7 @@ const sameDecider = (a: ListedBy, b: ListedBy) => a.kind === "payer" ? b.kind ==
 
 /** Whether an order has it: its record decides, whatever the listing says yet. */
 function taken(deps: ListDeps, l: ResaleListing): Refusal | null {
-  const f = deps.fateOfListing(l.id);
+  const f = deps.fateOfListing(l);
   if (!f) return no(503, "UNREADABLE", "Can't check this ticket right now. Try again shortly.");
   if (l.state === "matched" || f.kind === "buying") return no(409, "BEING_BOUGHT", "Someone is buying this ticket right now.");
   return f.kind === "gone" ? no(409, "SOLD", "This ticket has already been sold.") : null;
@@ -181,13 +186,14 @@ function taken(deps: ListDeps, l: ResaleListing): Refusal | null {
 
 const unreadable = () => no(503, "UNREADABLE", "Can't put tickets up for resale right now. Try again shortly.");
 
-/** The ticket as it stands, and the card its refund would go to. The ticket is read again after Stripe answers. */
-async function withCard(deps: ListDeps, eventId: string, seriesId: string, slot: number): Promise<{ ok: true; t: Resellable; card: string } | Refusal> {
+/** The ticket as it stands, and where cards are counted the one its refund would go to. The ticket is read again after Stripe answers. */
+async function withCard(deps: ListDeps, eventId: string, seriesId: string, slot: number): Promise<{ ok: true; t: Resellable; card?: string } | Refusal> {
   const before = await resellable(deps, eventId, seriesId, slot);
   if (!before.ok) return before;
+  if (deps.cardLimit === null) return { ok: true, t: before };
   let card: string;
   try {
-    card = await deps.sellerCard(before.sale);
+    card = await deps.sellerCard(before.sale, eventId);
   } catch (err) {
     console.error(`[resale] ${before.sale.sessionId}: the card that paid could not be read:`, errorClass(err));
     return unreadable();
@@ -198,8 +204,8 @@ async function withCard(deps: ListDeps, eventId: string, seriesId: string, slot:
 }
 
 /** No await between the last check and the record: `t` is still true when the listing is made. */
-function put(deps: ListDeps, t: Resellable, by: ListedBy, sellerCard: string): ResaleListing | Refusal {
-  const who = maySell(t, by);
+function put(deps: ListDeps, t: Resellable, by: ListedBy, sellerCard?: string): ResaleListing | Refusal {
+  const who = maySell(t, by) ?? stoppedForGood(deps, t.eventId);
   if (who) return who;
   const already = deps.listingFor(t.eventId, t.seriesId, t.slot);
   const busy = already && taken(deps, already);
@@ -208,17 +214,20 @@ function put(deps: ListDeps, t: Resellable, by: ListedBy, sellerCard: string): R
     // They changed their mind again.
     return !already.winding || deps.setWinding(already.id, null, deps.now()) ? already : no(503, "NOT_RECORDED", "Couldn't put this ticket up. Try again shortly.");
   }
-  const sold = deps.soldForCard(sellerCard, deps.now());
-  if (!deps.listingsReadable() || !sold) return unreadable();
-  if (cardUse(sellerCard, deps.liveListings(), sold, already?.id) >= CARD_LIMIT) {
-    return no(409, "CARD_LIMIT", `Up to ${CARD_LIMIT} tickets bought with one card can be resold in ${CARD_WINDOW_MS / DAY} days, counting the ones up for resale now. Take one down, or try again later.`);
+  if (!deps.listingsReadable(t.eventId) || !deps.resalesReadable(t.eventId)) return unreadable();
+  if (sellerCard !== undefined && deps.cardLimit !== null) {
+    const sold = deps.soldForCard(sellerCard, t.eventId, deps.now());
+    if (!sold) return unreadable();
+    if (cardUse(sellerCard, deps.liveListings(), sold, already?.id) >= deps.cardLimit) {
+      return no(409, "CARD_LIMIT", `Up to ${deps.cardLimit} tickets bought with one card can be resold for one event, counting the ones up for resale now.`);
+    }
   }
   if (!listings.allow(t.sale.sessionId, deps.now())) return no(429, "RATE_LIMITED", "This has been put up and taken down too many times today.");
   // Put up by somebody who no longer decides, or for the ticket as it was: it could never sell.
   if (already && !deps.closeListing(already.id, "REPLACED", deps.now())) return no(503, "NOT_RECORDED", "Couldn't put this ticket up. Nothing was changed. Try again shortly.");
   const l = deps.openListing({
     eventId: t.eventId, seriesId: t.seriesId, slot: t.slot, owner: t.owner, sessionId: t.sale.sessionId,
-    unitPriceMinor: t.unitPriceMinor, currency: t.sale.currency, by, sellerCard,
+    unitPriceMinor: t.unitPriceMinor, currency: t.sale.currency, by, ...(sellerCard !== undefined ? { sellerCard } : {}),
   }, deps.now());
   return l ?? no(503, "NOT_RECORDED", "Couldn't put this ticket up. Try again shortly.");
 }
@@ -230,9 +239,9 @@ function savedTo(deps: ListDeps, account: string, at: { eventId: string; seriesI
     : no(403, "NOT_YOURS", "This ticket isn't saved to your account.");
 }
 
-/** Not finding a listing is an answer only when every listing could be read. */
-const noListing = (deps: ListDeps): Refusal | null =>
-  deps.listingsReadable() ? null : no(503, "UNREADABLE", "Can't check this right now, so this ticket may still be up. Try again shortly.");
+/** Not finding a listing is an answer only when every one it could be was read. */
+const noListing = (deps: ListDeps, eventId?: string): Refusal | null =>
+  deps.listingsReadable(eventId) ? null : no(503, "UNREADABLE", "Can't check this right now, so this ticket may still be up. Try again shortly.");
 
 export async function listFromAccount(deps: ListDeps, account: string, at: { eventId: string; seriesId: string; edition: number }): Promise<{ ok: true; data: TicketResale } | Refusal> {
   // First: any other answer would tell a stranger who came, and whose payment went wrong.
@@ -308,7 +317,7 @@ export async function withdrawFromAccount(deps: ListDeps, account: string, at: {
   const notYours = savedTo(deps, account, at);
   if (notYours) return notYours;
   const l = deps.listingFor(at.eventId, at.seriesId, at.edition - 1);
-  return l ? takeDown(deps, l) : noListing(deps) ?? { ok: true, data: {} };
+  return l ? takeDown(deps, l) : noListing(deps, at.eventId) ?? { ok: true, data: {} };
 }
 
 /** Listings of events whose resale read as over in the last pass. One read can be of an older version of the event. */
@@ -336,7 +345,7 @@ export async function closeStaleListings(deps: ListDeps): Promise<number> {
     // Resale is open again, so this one is too - unless its seller took it down meanwhile.
     if (!r && isOver(deps.getListing(l.id)?.winding?.why ?? "")) deps.setWinding(l.id, null, deps.now());
     // Taken by an order while this looked: that order decides now.
-    if (!r || r.status === 503 || deps.getListing(l.id)?.state !== "open" || deps.fateOfListing(l.id)?.kind !== "free") continue;
+    if (!r || r.status === 503 || deps.getListing(l.id)?.state !== "open" || deps.fateOfListing(l)?.kind !== "free") continue;
     if (isOver(r.code)) {
       overNow.add(l.id);
       // Its seller may have taken it down while this looked, and that reason outlasts resale opening again.

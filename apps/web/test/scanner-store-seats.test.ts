@@ -32,17 +32,17 @@ test("manual check-in: no seat is refused and records nothing; unread is not adm
   const scanner = await openTab(t);
   assert.equal(await scanner.openEvent(A), true);
 
-  assert.deepEqual(await scanner.manualCheckin(seriesId(A), 2), { kind: "no-seat" });
-  const unread = await scanner.manualCheckin(seriesId(A), 3);
+  assert.deepEqual(await scanner.manualCheckin({ seriesId: seriesId(A), edition: 2 }), { kind: "no-seat" });
+  const unread = await scanner.manualCheckin({ seriesId: seriesId(A), edition: 3 });
   assert.equal(unread.kind, "cant-confirm");
   assert.equal(scanner.isCheckedIn(seriesId(A), 2), undefined, "no seat left no check-in");
   assert.equal(scanner.isCheckedIn(seriesId(A), 3), undefined, "unread left no check-in");
 
-  assert.deepEqual(await scanner.manualCheckin(seriesId(A), 1), { kind: "checked-in" });
+  assert.deepEqual(await scanner.manualCheckin({ seriesId: seriesId(A), edition: 1 }), { kind: "checked-in" });
   assert.deepEqual(scanner.seatOf(seriesId(A), 1), { kind: "seat", seat: { area: "Stalls", row: "A", seat: 5 } });
 });
 
-test("the scanner asks for the seat-aware list: X-Scanner-Pack 2 on every pack request", async (t) => {
+test("the scanner asks for the seat-aware list: X-Scanner-Pack 3 on every pack request", async (t) => {
   const pass = makePass(A, "p".repeat(32));
   await storeEvent(pass);
   server.handlers.set("/pack", () => Response.json({ ok: true, data: packFor(A) }));
@@ -51,7 +51,7 @@ test("the scanner asks for the seat-aware list: X-Scanner-Pack 2 on every pack r
   await scanner.refreshPack();
   const asked = server.requests.filter((r) => r.url.pathname.endsWith("/pack"));
   assert.ok(asked.length > 0);
-  for (const r of asked) assert.equal(r.headers["X-Scanner-Pack"], "2");
+  for (const r of asked) assert.equal(r.headers["X-Scanner-Pack"], "3");
 });
 
 test("manual check-in of general admission is unchanged", async (t) => {
@@ -59,11 +59,11 @@ test("manual check-in of general admission is unchanged", async (t) => {
   await storeEvent(pass);
   const scanner = await openTab(t);
   assert.equal(await scanner.openEvent(A), true);
-  assert.deepEqual(await scanner.manualCheckin(seriesId(A), 1), { kind: "checked-in" });
+  assert.deepEqual(await scanner.manualCheckin({ seriesId: seriesId(A), edition: 1 }), { kind: "checked-in" });
   assert.deepEqual(scanner.seatOf(seriesId(A), 1), { kind: "unseated" });
 });
 
-test("a manual check-in names the list's owner; told the ticket moved, it admits nobody and fetches the list again", async (t) => {
+test("a manual check-in names the code of whoever is listed; told the ticket moved, it admits nobody and fetches the list again", async (t) => {
   const pass = makePass(A, "m".repeat(32));
   const owner = "0x" + "a1".repeat(20);
   await storeEvent(pass, { doorMode: "several", series: [{ seriesId: seriesId(A), name: "GA", totalSupply: 10, slotOwners: [owner, null] }] });
@@ -72,7 +72,7 @@ test("a manual check-in names the list's owner; told the ticket moved, it admits
   const scanner = await openTab(t);
   assert.equal(await scanner.openEvent(A), true);
   const before = server.requests.filter((r) => r.url.pathname.endsWith("/pack")).length;
-  assert.equal((await scanner.manualCheckin(seriesId(A), 1)).kind, "cant-confirm");
+  assert.equal((await scanner.manualCheckin({ seriesId: seriesId(A), edition: 1, owner })).kind, "cant-confirm");
   assert.equal(scanner.isCheckedIn(seriesId(A), 1), undefined);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(server.requests.filter((r) => r.url.pathname.endsWith("/pack")).length, before + 1);

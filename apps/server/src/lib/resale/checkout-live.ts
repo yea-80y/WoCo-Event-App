@@ -12,7 +12,7 @@ import { getListing } from "./store.js";
 export const liveCheckoutDeps: CheckoutDeps = {
   returnsFor: (w) => {
     try {
-      return resaleReadable() ? returnsFor(w) : null;
+      return resaleReadable(w.eventId) ? returnsFor(w) : null;
     } catch (err) {
       console.error(`[resale] returns of ${w.eventId}/${w.seriesId} not read:`, errorClass(err));
       return null;
@@ -22,6 +22,6 @@ export const liveCheckoutDeps: CheckoutDeps = {
   slotOwner: async (c, onChainEventId, slot) => (await getSlotDataAt(c, onChainEventId, slot)).owner,
   takeDown: (l, code) => {
     // A cancelled event's listings come down with it, in the sweep.
-    if (getListing(l.id)?.state === "open" && fateOfListing(l.id)?.kind === "free") liveListDeps.closeListing(l.id, code, Date.now());
+    if (getListing(l.id)?.state === "open" && fateOfListing(l)?.kind === "free") liveListDeps.closeListing(l.id, code, Date.now());
   },
 };

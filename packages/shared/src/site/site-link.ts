@@ -14,9 +14,10 @@
 import { cleanText, named, partsNotRead } from "../ai/link-text.js";
 import { contrast, mix } from "./colour.js";
 import type { LayoutButton, LayoutColour, LayoutColumn, LayoutImage, LayoutHeading, LayoutItem, LayoutSection } from "./layout.js";
+import { isOutsideStart, OUTSIDE_EVENT_LIMITS, OUTSIDE_EVENTS_MAX, outsideHref } from "./outside-events.js";
 import { newPageSlug, pagePath } from "./page-paths.js";
 import { safeHref } from "./safe-href.js";
-import { FONT_FAMILY_IDS, type FontFamilyId, type NavItem, type Page, type RadiusScale, type SitePalette, type ThemeTokens } from "./types.js";
+import { FONT_FAMILY_IDS, type FontFamilyId, type NavItem, type OutsideEvent, type Page, type RadiusScale, type SitePalette, type ThemeTokens } from "./types.js";
 
 /** The route a website link opens; its fields follow the `?`. After the `#`, so no server sees them. */
 export const SITE_LINK_ROUTE = "/creator/sites/new";
@@ -50,7 +51,7 @@ export const SITE_LINK_LIMITS = {
 export const SITE_LINK_LOOK = ["name", "about", "colours", "fonts", "corners", "opening"] as const;
 /** In the order they appear on the page. */
 export const SITE_LINK_FLOW = [
-  "page", "block", "row", "col", "heading", "text", "photo", "button", "ticker", "events", "hours", "contact",
+  "page", "block", "row", "col", "heading", "text", "photo", "button", "ticker", "events", "gallery", "hours", "contact", "listing",
 ] as const;
 type LookField = (typeof SITE_LINK_LOOK)[number];
 type FlowField = (typeof SITE_LINK_FLOW)[number];
@@ -75,6 +76,8 @@ export const SITE_LINK_FONTS: Readonly<Record<string, FontFamilyId>> = Object.fr
 export interface PreparedSite {
   theme: ThemeTokens;
   nav: NavItem[];
+  /** Without the moment each begins: that is worked out where the design is opened. */
+  outsideEvents?: OutsideEvent[];
   pages: Page[];
   /** What the link said that could not be used, in words for the organiser. */
   unread: string[];
@@ -185,6 +188,7 @@ export function readSiteLink(query: string): SiteLinkReading {
   /** What the link calls a page -> the address it has. */
   const addressOf = new Map<string, string>();
   const buttons: { item: LayoutButton; to: string }[] = [];
+  const listings: OutsideEvent[] = [];
   let page: Page | null = null;
   let pagesFull = false;
   let block: LayoutSection | null = null;
@@ -330,6 +334,34 @@ export function readSiteLink(query: string): SiteLinkReading {
         own({ id: id(), type: "eventsGrid", mode: "upcoming", ...(title ? { title } : {}) });
         break;
       }
+      case "gallery": {
+        const title = words(raw, L.title);
+        own({ id: id(), type: "gallery", images: [], ...(title ? { title } : {}) });
+        break;
+      }
+      // Of the whole site, not of the place it stands: every events list shows them.
+      case "listing": {
+        const [first, when, ...rest] = raw.split("~") as [string, ...string[]];
+        const starts = when?.trim().replace(/^(.{16}):\d\d$/, "$1");
+        // The place may be left out. The address runs to the end: a `~` can be part of one.
+        const from = rest.slice(0, 2).findIndex((w) => /^\s*https?:/i.test(w));
+        const place = from === 1 ? rest[0] : "";
+        const title = words(first, OUTSIDE_EVENT_LIMITS.title);
+        const to = from < 0 ? "" : rest.slice(from).join("~").trim();
+        // With a blank or a second address in it, something else of the event was written into it.
+        const href = /\s|~https?:/i.test(to) ? undefined : outsideHref(to)?.href;
+        if (!title || !starts || !isOutsideStart(starts) || !href) {
+          say(`The event ${named(cleanText(first, 30).text)} sold on another site had no name, date or https address WoCo could use, so it was left out.`, 1);
+        } else if (listings.some((e) => e.title === title && e.starts === starts && e.href === href)) {
+          // Assistants write the whole list again under each page that shows it.
+        } else if (listings.length >= OUTSIDE_EVENTS_MAX) {
+          say(`Only the first ${OUTSIDE_EVENTS_MAX} events sold on other sites were read.`, 1);
+        } else {
+          const at = words(place ?? "", OUTSIDE_EVENT_LIMITS.place);
+          listings.push({ title, starts, ...(at ? { place: at } : {}), href });
+        }
+        break;
+      }
       case "contact": {
         const title = words(raw, L.title);
         own({ id: id(), type: "contactForm", emailTo: "", ...(title ? { title } : {}) });
@@ -377,6 +409,10 @@ export function readSiteLink(query: string): SiteLinkReading {
     if (!item.href) say(`The button ${named(item.label)} pointed at a page or address that could not be used.`, 1);
   }
 
+  if (listings.length > 0 && !kept.some((p) => p.sections.some((s) => s.type === "eventsGrid"))) {
+    say("The link had events sold on other sites, and no page shows a list of events.", 0);
+  }
+
   const [headings, reading] = split(look.get("fonts") ?? "").map((f) => readFont(f, say));
   const fontFamily = reading ?? "inter";
   const corners = (look.get("corners") ?? "").trim().toLowerCase();
@@ -406,6 +442,7 @@ export function readSiteLink(query: string): SiteLinkReading {
       },
       nav: kept.map((p) => ({ label: p.title, pageSlug: p.slug })),
       pages: kept,
+      ...(listings.length > 0 ? { outsideEvents: listings } : {}),
       unread: unread.length > 12 ? [...unread.slice(0, 12), "Some smaller things could not be used either."] : unread,
     },
   };
