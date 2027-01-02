@@ -9,7 +9,7 @@ export const NO_SIGNAL = "No signal at the venue? Stop resale before you go, whi
 export const STOP_WARNING =
   "This can't be undone. Nobody will be able to put up or buy a resold ticket for this event again, even if you move the date. Anyone already paying for one still gets it.";
 
-/** `stopped` as the server says it (`CheckinStatus.resaleStopped`). */
+/** `stopped` as the server says it (`EventResaleState`). */
 export function doorResale(stopped: boolean | null, event: Pick<EventFeed, "startDate" | "endDate" | "resale">, now: number): { text: string; canStop: boolean } {
   if (stopped === null) return { text: "We can't check resale for this event right now. Try again shortly.", canStop: false };
   if (stopped) return { text: "Resale has stopped for this event. Open the scanner with a connection once to get the final ticket list. After that, one scanner works with no signal.", canStop: false };

@@ -5,7 +5,7 @@
  */
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-import { countryName, headlinePrice, isHealthField, orderFieldKind, CURRENCY_SYMBOLS, ORDER_EMAIL_FIELD_ID, type OrderField, type PaymentConfig } from "@woco/shared";
+import { countryName, headlinePrice, isHealthField, orderFieldKind, CURRENCY_SYMBOLS, ORDER_EMAIL_FIELD_ID, RESALE_NEW_EVENT, type OrderField, type PaymentConfig, type ResaleSetting } from "@woco/shared";
 import { named } from "@woco/shared/ai/link-text";
 import { EVENT_LINK_DEFAULT_CURRENCY, type PreparedEvent, type PreparedQuestion } from "@woco/shared/event/event-link";
 import { instantAt, wallClockAt } from "@woco/shared/event/zoned-time";
@@ -14,13 +14,14 @@ import type { SeatedSeries } from "../seating/seated-draft.js";
 import { newSeatedDraft } from "../seating/seated-draft.js";
 import { toLocalInput } from "./date.js";
 import type { EventDraft, EventFormState } from "./event-drafts.js";
+import { resaleFact, resaleOffered } from "./resale-settings.js";
 import { newTier, newWave, tierFromLink } from "./ticket-tiers.js";
 
 export function blankEventForm(): EventFormState {
   return {
     title: "", tagline: "", description: "", startDate: "", endDate: "", location: "", geo: undefined,
     tags: [], tiers: [newTier()], orderFields: [], claimMode: "email", collectEmail: true, collectInfo: false,
-    admission: "general", seated: newSeatedDraft("GBP"), standingToo: false,
+    admission: "general", seated: newSeatedDraft("GBP"), standingToo: false, resale: RESALE_NEW_EVENT,
   };
 }
 
@@ -127,6 +128,8 @@ export interface EventFacts {
   currency: string;
   /** What each buyer is asked besides their email. */
   questions: string[];
+  /** "" when it is not offered for this event. */
+  resale: string;
 }
 
 /** Nothing on the list is still blank or impossible. A tick against a gap would confirm nothing. */
@@ -198,7 +201,7 @@ function questionFact(f: OrderField): string {
 
 export function eventFacts(e: {
   title: string; startDate: string; endDate: string; location: string; hasPlace: boolean;
-  series: readonly FactSeries[]; orderFields: readonly OrderField[]; timeZone: string;
+  series: readonly FactSeries[]; orderFields: readonly OrderField[]; timeZone: string; resale: ResaleSetting | null;
 }): EventFacts {
   const inWords = (picker: string, zone = e.timeZone): string => {
     const at = new Date(picker);
@@ -220,5 +223,6 @@ export function eventFacts(e: {
     tickets: ticketFacts(e.series, inWords),
     currency: e.series.find((s) => s.payment)?.payment?.currency ?? "",
     questions: e.orderFields.filter((f) => f.id !== ORDER_EMAIL_FIELD_ID).map(questionFact),
+    resale: resaleOffered(e.series) ? resaleFact(e.resale, e) : "",
   };
 }

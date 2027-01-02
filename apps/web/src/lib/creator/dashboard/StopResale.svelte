@@ -1,23 +1,24 @@
 <script lang="ts">
   /** "Stop resale now", for a door with no signal (stop-resale.ts). Never on the scanner: its refresh closes nothing. */
-  import type { EventFeed } from "@woco/shared";
+  import type { EventFeed, EventResaleState } from "@woco/shared";
   import { stopResaleNow } from "../../api/checkin.js";
   import { auth } from "../../auth/auth-store.svelte.js";
+  import { buyingText } from "../events/resale-settings.js";
   import { doorResale, NO_SIGNAL, STOP_WARNING } from "./stop-resale.js";
 
   interface Props {
     eventId: string;
     event: EventFeed;
     /** As the server last said it. */
-    stopped: boolean | null;
+    state: EventResaleState;
     onstopped: () => void;
   }
-  let { eventId, event, stopped, onstopped }: Props = $props();
+  let { eventId, event, state: now, onstopped }: Props = $props();
 
   let asking = $state(false);
   let working = $state(false);
   let error = $state<string | null>(null);
-  const says = $derived(doorResale(stopped, event, Date.now()));
+  const says = $derived(doorResale(now.stopped, event, Date.now()));
 
   async function stop(): Promise<void> {
     working = true;
@@ -42,6 +43,7 @@
     <p>{NO_SIGNAL}</p>
     {#if asking}
       <p class="warn" role="alert">{STOP_WARNING}</p>
+      {#if now.buying > 0}<p role="status">{buyingText(now.buying)}</p>{/if}
       <div class="actions">
         <button class="danger" onclick={() => void stop()} disabled={working}>{working ? "Stopping…" : "Stop resale for good"}</button>
         <button onclick={() => (asking = false)} disabled={working}>Cancel</button>

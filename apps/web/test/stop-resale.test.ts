@@ -45,8 +45,8 @@ test("one press never does it: the warning comes first, then the passkey, then t
   const src = (n: string) => readFileSync(new URL(`../src/lib/creator/dashboard/${n}.svelte`, import.meta.url), "utf8");
   const c = src("StopResale");
   assert.match(STOP_WARNING, /^This can't be undone\./);
-  assert.match(c, /\{#if asking\}\s*<p class="warn" role="alert">\{STOP_WARNING\}<\/p>[\s\S]*onclick=\{\(\) => void stop\(\)\}[\s\S]*\{:else\}\s*<button onclick=\{\(\) => \(asking = true\)\}>Stop resale now<\/button>/);
+  assert.match(c, /\{#if asking\}\s*<p class="warn" role="alert">\{STOP_WARNING\}<\/p>\s*\{#if now\.buying > 0\}<p role="status">\{buyingText\(now\.buying\)\}<\/p>\{\/if\}[\s\S]*onclick=\{\(\) => void stop\(\)\}[\s\S]*\{:else\}\s*<button onclick=\{\(\) => \(asking = true\)\}>Stop resale now<\/button>/);
   assert.equal(c.split("void stop()").length, 2);
   assert.match(c, /await auth\.ensureOrganiserUnlock\(\);\s*await stopResaleNow\(eventId\);/);
-  assert.match(src("CheckinPanel"), /\{#if status\?\.resaleStopped !== undefined\}\s*<StopResale /);
+  assert.match(src("CheckinPanel"), /\{#if status\?\.resale\}\s*<StopResale /);
 });

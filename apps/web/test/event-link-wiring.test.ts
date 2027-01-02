@@ -86,7 +86,7 @@ test("what is sent is what was there at the press", () => {
   assert.match(publish.slice(again, send), /if \(endedMeanwhile\) \{\s*error = endedMeanwhile;\s*return;/);
   // Every prop that reaches the request is compared.
   const compared = /const asItStands = \(\) => JSON\.stringify\(\[([^\]]*)\]\);/.exec(src)![1]!.split(",").map((s) => s.trim()).filter(Boolean);
-  const all = ["title", "tagline", "description", "startDate", "endDate", "location", "geo", "tags", "series", "orderFields", "claimMode", "imageDataUrl"];
+  const all = ["title", "tagline", "description", "startDate", "endDate", "location", "geo", "tags", "resale", "series", "orderFields", "claimMode", "imageDataUrl"];
   assert.deepEqual(compared, all);
   const props = /let \{([\s\S]*?)\}: Props = \$props\(\);/.exec(src)![1]!.split(",").map((s) => /\w+/.exec(s)?.[0] ?? "").filter(Boolean);
   const settings = ["disabled", "disabledReason", "apiUrl", "skipAutoList", "label", "gatewayUrl", "onpublished"];

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { OrderField, ClaimMode, PaymentConfig, EventGeo, EventTag } from "@woco/shared";
+  import { RESALE_NEW_EVENT, type ResaleSetting } from "@woco/shared";
   import EventEditor from "./EventEditor.svelte";
   import PublishButton from "./PublishButton.svelte";
   import { ETHERNA_GATEWAY_URL } from "../../swarm/gateways.js";
@@ -51,6 +52,7 @@
   let collectInfo = $state(false);
   let orderFields = $state<OrderField[]>([]);
   let tiers = $state<TierGroup[]>([newTier()]);
+  let resale = $state<ResaleSetting | null>(RESALE_NEW_EVENT);
 
   function applyImport(p: ImportPreview) {
     if (p.name)        title       = p.name;
@@ -121,6 +123,7 @@
     bind:admission
     bind:seated
     bind:standingToo
+    bind:resale
   />
 
   <SubENSPicker />
@@ -135,6 +138,7 @@
     {location}
     {geo}
     {tags}
+    {resale}
     {imageDataUrl}
     series={publishableSeries(admission, $state.snapshot(seated), standingToo, series)}
     orderFields={collectInfo ? orderFields : undefined}

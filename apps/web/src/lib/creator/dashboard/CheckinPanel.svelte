@@ -379,8 +379,8 @@
     <p class="error">{workError}</p>
   {/if}
 
-  {#if status?.resaleStopped !== undefined}
-    <StopResale {eventId} {event} stopped={status.resaleStopped} onstopped={() => { if (status) status = { ...status, resaleStopped: true }; void refreshStatus(); }} />
+  {#if status?.resale}
+    <StopResale {eventId} {event} state={status.resale} onstopped={() => { if (status?.resale) status = { ...status, resale: { ...status.resale, stopped: true } }; void refreshStatus(); }} />
   {/if}
 </div>
 

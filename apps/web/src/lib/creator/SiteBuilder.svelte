@@ -2,7 +2,7 @@
   import { onDestroy, onMount, untrack } from "svelte";
   import { ETHERNA_GATEWAY_URL } from "../swarm/gateways.js";
   import { CANONICAL_APP_ORIGIN } from "../sub-ens/host-label.js";
-  import { eventHasPlace, eventPageFeedTopic, subEnsWebUrl, type ClaimMode, type EventGeo, type EventTag, type OrderField, type PaymentConfig } from "@woco/shared";
+  import { eventHasPlace, eventPageFeedTopic, RESALE_NEW_EVENT, subEnsWebUrl, type ClaimMode, type EventGeo, type EventTag, type OrderField, type PaymentConfig, type ResaleSetting } from "@woco/shared";
   import { auth } from "../auth/auth-store.svelte.js";
   import { loginRequest } from "../auth/login-request.svelte.js";
   import { authPost } from "../api/client.js";
@@ -116,6 +116,7 @@
   let admission = $state<Admission>(form.admission);
   let seatedDraft = $state<SeatedDraft>(form.seated);
   let standingToo = $state(form.standingToo);
+  let resale = $state<ResaleSetting | null>(form.resale === undefined ? RESALE_NEW_EVENT : form.resale);
   // Seats always sell by card.
   /** The ticket types are on sale (a seated event sells them only with standing), with two waves under one label. */
   const waveLabelsMissing = $derived((admission === "general" || standingToo) && eventTiers.some(wavesAlike));
@@ -145,7 +146,7 @@
   const formNow = (): EventFormState => ({
     title: eventTitle, tagline: eventTagline, description: eventDescription, startDate: eventStartDate, endDate: eventEndDate,
     location: eventLocation, geo: eventGeo, tags: eventTags, tiers: eventTiers, orderFields: eventOrderFields,
-    claimMode, collectEmail, collectInfo, admission, seated: seatedDraft, standingToo,
+    claimMode, collectEmail, collectInfo, admission, seated: seatedDraft, standingToo, resale,
   });
 
   // The photo is too big for the draft's own entry, so the entry names it and it is kept beside.
@@ -235,6 +236,7 @@
     admission = blank.admission;
     seatedDraft = blank.seated;
     standingToo = blank.standingToo;
+    resale = RESALE_NEW_EVENT;
     eventImageDataUrl = photoKept = null;
     photoKey = "";
     editorRun++;
@@ -244,7 +246,7 @@
   const seriesToPublish = $derived(publishableSeries(admission, $state.snapshot(seatedDraft) as SeatedDraft, standingToo, eventSeries));
   const facts = $derived(eventFacts({
     title: eventTitle, startDate: eventStartDate, endDate: eventEndDate, location: eventLocation, hasPlace: eventHasPlace(eventGeo),
-    series: seriesToPublish, orderFields: collectInfo ? eventOrderFields : [], timeZone: linkOrigin?.timeZone || deviceTimeZone(),
+    series: seriesToPublish, orderFields: collectInfo ? eventOrderFields : [], timeZone: linkOrigin?.timeZone || deviceTimeZone(), resale,
   }));
   /** The exact list that was ticked: a change to anything on it asks again. */
   let confirmedFacts = $state("");
@@ -711,6 +713,7 @@
               bind:admission
               bind:seated={seatedDraft}
               bind:standingToo
+              bind:resale
             />
           {/key}
 
@@ -745,6 +748,7 @@
               location={eventLocation}
               geo={eventGeo}
               tags={eventTags}
+              {resale}
               imageDataUrl={eventImageDataUrl}
               series={seriesToPublish}
               orderFields={collectInfo ? eventOrderFields : undefined}

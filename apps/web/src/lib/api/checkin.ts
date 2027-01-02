@@ -1,7 +1,7 @@
 /** Organiser-side check-in API — door pass issue, roster push, live status. */
 
 import { authPost, authGet } from "./client.js";
-import type { DoorMode, DoorPassChallenge, DoorPassIssueRequest, EncryptedRoster } from "@woco/shared";
+import type { DoorMode, DoorPassChallenge, DoorPassIssueRequest, EncryptedRoster, EventResaleState } from "@woco/shared";
 
 export interface DoorPassIssueResult {
   token: string;
@@ -13,8 +13,8 @@ export interface CheckinStatus {
   checkedIn: number;
   bySeries: Record<string, number>;
   lastCheckinAt: string | null;
-  /** Whether resale has stopped for good. Null = WoCo can't say now. Absent: none of the event's tickets can be resold. */
-  resaleStopped?: boolean | null;
+  /** Absent: none of the event's tickets can be resold. */
+  resale?: EventResaleState;
 }
 
 /** Step 1 of issuing a pass: a nonce sealed to the account's order key. */

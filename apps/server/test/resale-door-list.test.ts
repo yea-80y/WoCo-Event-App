@@ -321,7 +321,7 @@ test("a scanner from before this is told to update, before anything is stopped",
 const status = async (id: string) => {
   const r = await signedRequest(app, HOST, ORG, "GET", `/api/events/${id}/checkin-status`);
   assert.equal(r.status, 200);
-  return ((await r.json()) as { data: { checkedIn: number; resaleStopped?: boolean | null } }).data;
+  return ((await r.json()) as { data: { checkedIn: number; resale?: { stopped: boolean | null; listed: number | null; buying: number } } }).data;
 };
 
 test("with resale switched off for WoCo the list is the one there was before it", async () => {
@@ -333,9 +333,35 @@ test("with resale switched off for WoCo the list is the one there was before it"
     assert.deepEqual([status, p?.v, Object.keys(p!).sort()], [200, v, ["checkins", "doorMode", "eventDate", "eventId", "eventTitle", "generatedAt", "series", "v"]]);
   }
   assert.equal(stops.resaleStopped(id), false);
-  assert.equal("resaleStopped" in (await status(id)), false, "the dashboard is told nothing of it");
+  assert.equal("resale" in (await status(id)), false, "the dashboard is told nothing of it");
   assert.equal((await signedRequest(app, HOST, ORG, "POST", `/api/events/${id}/resale/stop`, {})).status, 404);
   assert.equal(stops.resaleStopped(id), false);
+});
+
+test("the organiser is told how many are up and how many are being paid for now", async () => {
+  const { reserve, release } = await import("../src/lib/event/reservation-store.js");
+  const id = live(), other = live();
+  assert.deepEqual((await status(id)).resale, { stopped: false, listed: 0, buying: 0 });
+  put(id, 1);
+  put(id, 2);
+  listings.setWinding(put(id, 3).id, "WITHDRAWN");
+  put(other, 4);
+  const hold = async (pool: "own" | "resale", n: number) => {
+    const r = await reserve(id, "s", n, async () => 9, 10, undefined, undefined, undefined, { pool, expireSession: async () => "expired" });
+    assert.ok(r.ok, JSON.stringify(r));
+    return r.reservation.id;
+  };
+  await hold("own", 4);
+  const theirs = await hold("resale", 2);
+  assert.deepEqual((await status(id)).resale, { stopped: false, listed: 2, buying: 2 }, "one coming down is not up, and the organiser's own sales are not resale");
+  release(theirs);
+  assert.equal((await status(id)).resale?.buying, 0);
+  const file = join(DATA, "resale-listings", `${id}.0f8fad5b-d9cb-469f-a165-70867728950e.json`);
+  writeFileSync(file, "{");
+  listings.__restartForTests();
+  assert.deepEqual(await quiet(async () => [(await status(id)).resale?.listed, (await status(other)).resale?.listed]), [null, 1], "not known is said, for this event only");
+  rmSync(file);
+  listings.__restartForTests();
 });
 
 test("Stop resale now: the organiser only, for good, and the next list is the last", async () => {
@@ -344,19 +370,19 @@ test("Stop resale now: the organiser only, for good, and the next list is the la
   assert.equal((await app.request(`/api/events/${id}/resale/stop`, { method: "POST" })).status, 401);
   assert.deepEqual(await asked(id), ["all", true]);
   for (const e of [id, off]) {
-    assert.equal((await status(e)).resaleStopped, false);
+    assert.equal((await status(e)).resale?.stopped, false);
     const r = await signedRequest(app, HOST, ORG, "POST", `/api/events/${e}/resale/stop`, {});
     assert.deepEqual([r.status, await r.json()], [200, { ok: true, data: { stopped: true } }]);
-    assert.equal((await status(e)).resaleStopped, true);
+    assert.equal((await status(e)).resale?.stopped, true);
     assert.deepEqual(await asked(e), [[], false]);
   }
   const seats = live({}, [{ seriesId: "seated", name: "Stalls", totalSupply: 9, seating: { planRef: "ab".repeat(32) } }]);
   registry.recordOnChainEventId(seats, "seated", "0x" + "73".repeat(32), LEDGER2, { planDigest: "0x" + "ab".repeat(32) });
-  assert.equal("resaleStopped" in (await status(seats)), false, "none of its tickets can be resold: nothing to stop");
+  assert.equal("resale" in (await status(seats)), false, "none of its tickets can be resold: nothing to stop");
   const hurt = live(), file = join(DIR, `${hurt}.0f8fad5b-d9cb-469f-a165-70867728950e.json`);
   writeFileSync(file, "{");
   stops.__restartForTests();
-  assert.deepEqual(await quiet(async () => [(await status(hurt)).resaleStopped, (await status(id)).resaleStopped]), [null, true], "not known is said, never read as no");
+  assert.deepEqual(await quiet(async () => [(await status(hurt)).resale?.stopped, (await status(id)).resale?.stopped]), [null, true], "not known is said, never read as no");
   rmSync(file);
   stops.__restartForTests();
   mkdirSync(DIR, { recursive: true });

@@ -27,7 +27,7 @@ const card = (price: string, currency = "GBP", extra: object = {}) =>
 const facts = (change: Partial<Parameters<typeof eventFacts>[0]> = {}): EventFacts =>
   eventFacts({
     title: " Night ", startDate: "2027-07-10T22:00", endDate: "2027-07-11T04:00", location: " The Old Mill, Leeds ", hasPlace: true,
-    series: [{ name: "Standard", totalSupply: 250, payment: card("18") }], orderFields: [], timeZone: "Europe/London", ...change,
+    series: [{ name: "Standard", totalSupply: 250, payment: card("18") }], orderFields: [], timeZone: "Europe/London", resale: null, ...change,
   });
 
 test("the venue's time is put in the pickers as this device's clock, and read back as the venue's", () => {

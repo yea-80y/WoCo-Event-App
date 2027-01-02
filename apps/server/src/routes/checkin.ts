@@ -44,6 +44,7 @@ import {
   type DoorMode,
   type EncryptedRoster,
   type EventFeed,
+  type EventResaleState,
 } from "@woco/shared";
 import type { AppEnv } from "../types.js";
 import { isTicketVoid, reissuedOwners, saleHolding } from "../lib/stripe/ticket-sales.js";
@@ -53,6 +54,8 @@ import { doorList } from "../lib/resale/door-list.js";
 import { liveDoorListDeps } from "../lib/resale/door-list-live.js";
 import { resellableKind } from "../lib/resale/eligible.js";
 import { resaleStopped, stopResale } from "../lib/resale/stops.js";
+import { listingsReadable, openListingsOf } from "../lib/resale/store.js";
+import { heldFor } from "../lib/event/reservation-store.js";
 import { requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { getEvent, getEventForOwner, getEventBySigner } from "../lib/event/service.js";
 import { eventKeys } from "../lib/keyring/event-keys.js";
@@ -242,7 +245,7 @@ checkinOrganiser.get("/:id/checkin-status", requireAuthEvenIfBlocked, async (c) 
     ok: true,
     data: {
       checkedIn: uniqueTickets.size, bySeries, lastCheckinAt: checkins.at(-1)?.at ?? null,
-      ...(canResell(eventId, event) ? { resaleStopped: resaleStopped(eventId) } : {}),
+      ...(canResell(eventId, event) ? { resale: resaleNow(eventId, event) } : {}),
     },
   });
 });
@@ -252,6 +255,16 @@ const canResell = (eventId: string, event: Pick<EventFeed, "series">): boolean =
   const contract = registrationContractFor(eventId, s.seriesId);
   return !contract || resellableKind(s, contract);
 });
+
+/** What an organiser is told before they switch resale off or stop it. Null = not known now. */
+const resaleNow = (eventId: string, event: Pick<EventFeed, "series">): EventResaleState => {
+  const ids = event.series.map((s) => s.seriesId);
+  return {
+    stopped: resaleStopped(eventId),
+    listed: listingsReadable(eventId) ? ids.reduce((n, id) => n + openListingsOf(eventId, id).filter((l) => !l.winding).length, 0) : null,
+    buying: ids.reduce((n, id) => n + heldFor(eventId, id, "resale"), 0),
+  };
+};
 
 /** There is no way back (lib/resale/stops.ts). Whoever is already paying for a ticket still gets it. */
 checkinOrganiser.post("/:id/resale/stop", requireAuthEvenIfBlocked, async (c) => {
