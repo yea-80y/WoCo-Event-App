@@ -77,6 +77,12 @@ https://woco.eth.limo/#/creator/audience/email?from=...&subject=...&text=...&tex
   One sent or deleted in another tab closes in this one: that, and the sent record, are what stop the same email going twice.
 - Its instructions are a page of their own, `woco.eth.limo/email.txt` (`ai/email-instructions.ts`), which `ai.txt` points to.
 
+## For someone else, or stuck
+
+`ai.txt` ends with what an AI says when the page is for somebody else (its own link is all they pass on; "Send to someone" takes photos
+and changes too, for a sender verified with Stripe), when a person is wanted ("Need a hand?", their phone number typed there and never
+in a link), and when a passkey is the trouble (`/passkey.txt`). The builder says the same before the button is pressed.
+
 ## Nothing in a link is trusted
 
 Whoever wrote it is unknown.

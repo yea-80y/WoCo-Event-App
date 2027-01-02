@@ -9,6 +9,8 @@ import { readFileSync } from "node:fs";
 import { AI_TXT, PASSKEY_HELP_URL } from "@woco/shared/ai/instructions";
 import { PASSKEY_HELP_TXT } from "@woco/shared/ai/passkey-help";
 import { PASSKEY_PROVIDERS } from "@woco/shared/auth/passkey-providers";
+import { HELP_REPLY_HOURS } from "@woco/shared/help/help-request";
+import { SUPPORT_EMAIL } from "@woco/shared/legal/contact";
 import { passkeyCreateRefusedAdvice, passkeySetupSteps } from "../src/lib/auth/passkey-refusal-copy.ts";
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
@@ -52,6 +54,23 @@ test("it never lets an AI talk somebody out of their account", () => {
   assert.match(never, /Never suggest a security key, or the browser's own QR code/);
   assert.ok(PASSKEY_HELP_TXT.indexOf("## Never") < PASSKEY_HELP_TXT.indexOf("## Which button"), "before any step: a reader may stop early");
   assert.match(section("Which button"), /makes a second, empty account/);
+});
+
+test("for someone else, or stuck: an AI names the buttons that are there, and what they need", () => {
+  const said = AI_TXT.split("## For someone else, or stuck")[1]!, builder = read("../src/lib/creator/builder/MultiSiteBuilder.svelte"), form = read("../src/lib/creator/builder/NeedHand.svelte");
+  for (const button of ["Need a hand?", "Send to someone"]) assert.ok(said.includes(`"${button}"`) && builder.includes(`>${button}</button>`), button);
+  // Sending one on is not open to everybody, and neither the AI nor the builder lets them find out at the end.
+  assert.match(said, /your link is all they pass on\. It opens without an account/);
+  assert.match(said, /the sender needs a verified Stripe account/);
+  assert.match(builder, /async function pressSend\(\) \{[\s\S]{0,700}if \(stripeVerified !== true && !\(await stripeLetsPublish\(\)\)\) return;\s*sending = true;/);
+  assert.match(builder, /\{#if !auth\.isConnected \|\| stripeVerified === false\}Sending from here needs a verified Stripe account\.\{\/if\}/);
+  assert.match(builder, /const aiLinkOpensIt = \$derived\(!!fromLink && !fromLink\.sent && !fromLink\.inPlace\);/, "only while it is still the design an AI's link opens");
+  assert.match(builder, /\{#if aiLinkOpensIt\}Pass on the link your AI gave you/);
+  // A phone number in a link would be in every history and chat it passes through.
+  assert.match(said, /They leave a phone number or email address there, never with you/);
+  assert.ok(said.includes(`in less than ${HELP_REPLY_HOURS} hours`) && form.includes("We reply in less than {HELP_REPLY_HOURS} hours"));
+  assert.match(form, /help you build your website, free/);
+  assert.ok(said.includes("https://woco.eth.limo/#/build ") && said.includes(SUPPORT_EMAIL));
 });
 
 test("where a passkey works comes from the app's table, and ai.txt says where the page is", () => {

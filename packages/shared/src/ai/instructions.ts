@@ -11,6 +11,8 @@
 import { EVENT_LINK_CURRENCIES, EVENT_LINK_LIMITS, EVENT_LINK_ROUTE } from "../event/event-link.js";
 import { EVENT_GENRES_MAX, GENRE_VOCAB } from "../event/tags.js";
 import { MIN_TICKET_PRICE } from "../features.js";
+import { HELP_REPLY_HOURS } from "../help/help-request.js";
+import { SUPPORT_EMAIL } from "../legal/contact.js";
 import {
   SITE_LINK_BLOCK, SITE_LINK_COLOURS, SITE_LINK_CORNERS, SITE_LINK_FONTS, SITE_LINK_HEADINGS, SITE_LINK_LIMITS, SITE_LINK_OPENINGS, SITE_LINK_PHOTOS,
   SITE_LINK_ROUTE,
@@ -146,5 +148,9 @@ To write an email to the people on their contact list, such as news of an event 
 
 You cannot publish anything, sign in, set up payments or buy tickets for someone. To find events, send them to ${APP_URL}/#/discover
 
-They publish with a passkey. If they get stuck making one or signing in, read ${PASSKEY_HELP_URL} first: the usual advice can lose them their account.
+## For someone else, or stuck
+
+- Made for someone else: your link is all they pass on. It opens without an account, and whoever publishes it does so from their own. Photos and changes added in WoCo are not in your link: for a website, "Send to someone", at the bottom of the website builder, sends those too, but the sender needs a verified Stripe account.
+- Stuck, or would rather have a person: do not keep them trying. For a website, "Need a hand?" is free and needs no account: at the bottom of the website builder, with their website open so it can go along, or at ${APP_URL}/#/build before they have one. They leave a phone number or email address there, never with you, and WoCo replies in less than ${HELP_REPLY_HOURS} hours. For anything else, ${SUPPORT_EMAIL}
+- Stuck making a passkey or signing in: read ${PASSKEY_HELP_URL} first. The usual advice can lose them their account.
 `;
