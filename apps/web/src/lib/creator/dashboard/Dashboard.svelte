@@ -2292,11 +2292,14 @@
   }
 
   /* Tab bar */
+  /* The line is a shadow, not a border: a tab's own underline lies over it, and
+     in a row that scrolls sideways a border would leave 1px to scroll down. */
   .tab-bar {
     display: flex;
     gap: 0;
-    border-bottom: 1px solid var(--border);
+    box-shadow: inset 0 -1px 0 var(--border);
     margin-bottom: 1.5rem;
+    overflow-x: auto;
   }
 
   .seats-loading {
@@ -2318,8 +2321,11 @@
     font-weight: 500;
     color: var(--text-muted);
     border-bottom: 2px solid transparent;
-    margin-bottom: -1px;
     transition: color var(--transition), border-color var(--transition);
+  }
+  /* The five tabs fit a phone, so none is out of sight; six scroll. */
+  @media (max-width: 480px) {
+    .tab-btn { padding-inline: 0.5rem; }
   }
 
   .tab-btn:hover {

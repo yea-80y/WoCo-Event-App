@@ -491,7 +491,7 @@
          between two event hashes reused the instance and left the previous
          event rendered at the new event's URL. -->
     {#key route.eventId}
-      <main>
+      <main class="event-main">
         <EventPage
           eventId={route.eventId}
           {apiUrl}
@@ -929,6 +929,9 @@
 
   /* ── Main ─────────────────────────────────────────────────────────── */
   main { flex: 1; }
+
+  /* The event page has no side margin of its own. Same as SiteApp's. */
+  .event-main { padding: 0 1.25rem; }
 
   .shop-off {
     max-width: 40rem;
