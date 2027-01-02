@@ -4,9 +4,9 @@
  * MUTATION: thank before saving, keep the file after the email, open a design before its request
  * came or without its key, drop a limit, or let an old one stay - each fails here.
  */
-import { after, before, beforeEach, test } from "node:test";
+import { before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -30,8 +30,16 @@ const newSecret = () => (++made).toString(16).padStart(64, "0");
 const waiting = () => { try { return readdirSync(join(process.cwd(), ".data", "no-backup", "help-requests")); } catch { return []; } };
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
 
+/** At exit, not in an after(): that runs early when a test outside this file fails first. */
+const folders: string[] = [];
+const newFolder = (name: string) => { const dir = mkdtempSync(join(tmpdir(), name)); folders.push(dir); return dir; };
+process.on("exit", () => {
+  process.chdir(originalCwd);
+  for (const dir of folders) rmSync(dir, { recursive: true, force: true });
+});
+
 before(async () => {
-  process.chdir(mkdtempSync(join(tmpdir(), "woco-help-")));
+  process.chdir(newFolder("woco-help-"));
   mkdirSync(".data");
   store = await import("../src/lib/sent-site/store.js");
   box = await import("../src/lib/help/outbox.js");
@@ -39,7 +47,6 @@ before(async () => {
   sentRoutes = await import("../src/routes/sent-sites.js");
   keys = await import("@woco/shared/site/sent-site-keys");
 });
-after(() => process.chdir(originalCwd));
 
 beforeEach(() => {
   mails = [];
@@ -220,7 +227,16 @@ test("pieces are limited too, all of them together leave room for the senders, a
   assert.equal(last, 429);
   const many = "A".repeat(4 * 1024 * 1024);
   let put = "ok", sent = 0;
-  for (let s = 0; s < 40 && put !== "too-many"; s++) for (let n = 1; n <= 9 && put !== "too-many"; n++) { put = store.putPiece((0xabc000 + s).toString(16).padStart(32, "0"), n, many, store.ASKED_FOR_HELP); if (put === "ok") sent++; }
+  for (let s = 0; s < 40 && put !== "too-many"; s++) for (let n = 1; n <= 9 && put !== "too-many"; n++) {
+    const site = (0xabc000 + s).toString(16).padStart(32, "0");
+    put = store.putPiece(site, n, many, store.ASKED_FOR_HELP);
+    if (put !== "ok") break;
+    sent++;
+    // Counted already. Kept at its size but empty on disk, or this one test takes 670 MB.
+    const file = join(process.cwd(), ".data", "no-backup", "sent-sites", site, `${n}.json`), { size } = statSync(file);
+    truncateSync(file);
+    truncateSync(file, size);
+  }
   assert.equal(put, "too-many");
   assert.ok(sent * 3 <= 500, `${sent * 3} MB`);
   assert.equal(store.putPiece("f".repeat(32), 1, many, "0xbb"), "ok");
@@ -233,7 +249,7 @@ test("one that cannot be read is left alone and red; a folder that cannot be wri
   assert.deepEqual([box.helpRequestsHealth().ok, box.helpRequestsHealth().unreadable], [false, 1]);
   await box.retryHelpRequests();
   assert.equal(readFileSync(bad, "utf-8"), "{");
-  const elsewhere = mkdtempSync(join(tmpdir(), "woco-help-nowrite-")), back = process.cwd();
+  const elsewhere = newFolder("woco-help-nowrite-"), back = process.cwd();
   writeFileSync(join(elsewhere, ".data"), "");
   process.chdir(elsewhere);
   try {

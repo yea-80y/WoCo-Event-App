@@ -4,9 +4,9 @@
  * MUTATION: drop `requireAuth`, the organiser check, the owner check, a size or count limit, the
  * look at the account's own takedown, or either clock - each fails here.
  */
-import { after, before, beforeEach, test } from "node:test";
+import { before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -19,6 +19,11 @@ const HOST = "test.woco.local";
 const DAY = 24 * 60 * 60_000;
 const TOKEN = "ops-token-sent-sites-0123456789abcdef";
 const originalCwd = process.cwd();
+let testDir = "";
+process.on("exit", () => {
+  process.chdir(originalCwd);
+  if (testDir) rmSync(testDir, { recursive: true, force: true });
+});
 
 let store: typeof import("../src/lib/sent-site/store.js");
 let routes: typeof import("../src/routes/sent-sites.js");
@@ -43,9 +48,9 @@ before(async () => {
   process.env.EMAIL_HASH_SECRET = "test-secret-sent-sites";
   process.env.FEED_PRIVATE_KEY = Wallet.createRandom().privateKey;
   process.env.OPS_TOKEN = TOKEN;
-  const dir = mkdtempSync(join(tmpdir(), "woco-sent-sites-"));
-  process.chdir(dir);
-  mkdirSync(join(dir, ".data"));
+  testDir = mkdtempSync(join(tmpdir(), "woco-sent-sites-"));
+  process.chdir(testDir);
+  mkdirSync(join(testDir, ".data"));
   ({ signedRequest } = await import("./helpers/signed-request.js"));
   store = await import("../src/lib/sent-site/store.js");
   routes = await import("../src/routes/sent-sites.js");
@@ -53,7 +58,6 @@ before(async () => {
   takedowns = await import("../src/lib/takedown/store.js");
   keys = await import("@woco/shared/site/sent-site-keys");
 });
-after(() => process.chdir(originalCwd));
 
 beforeEach(() => {
   verified = true;
