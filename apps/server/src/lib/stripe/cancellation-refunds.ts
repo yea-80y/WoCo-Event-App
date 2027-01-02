@@ -61,7 +61,7 @@ export interface CancellationRefundDeps {
   /** How many of the sale's tickets other buyers have now, and this one still has. Undefined = no sale record to say. */
   soldOn(sessionId: string): { quantity: number; released: number; live: number } | undefined;
   /** A ticket of this sale is changing hands, or its resale refund is about to be made: what is owed is not settled. */
-  resaleHoldsRefund(sessionId: string): boolean;
+  resaleHoldsRefund(sessionId: string, eventId: string): boolean;
   /** The payment intent's latest charge on `account`; null when it has none. Throws on transport. */
   latestCharge(paymentIntentId: string, account: string): Promise<CancellationCharge | null>;
   /** Every refund on the charge, all pages. Throws on transport. */
@@ -135,7 +135,7 @@ async function processRow(
   now: Date,
 ): Promise<CancelRefundStatus> {
   const set = (patch: Parameters<typeof updateRefundRow>[2]) => updateRefundRow(eventId, row.sessionId, patch, now);
-  if (deps.resaleHoldsRefund(row.sessionId)) {
+  if (deps.resaleHoldsRefund(row.sessionId, eventId)) {
     // Its own alarm covers one that never settles (resale/resales.ts).
     if (row.status !== "done" && row.lastError !== WAITS_FOR_RESALE) set({ lastError: WAITS_FOR_RESALE });
     return row.status;

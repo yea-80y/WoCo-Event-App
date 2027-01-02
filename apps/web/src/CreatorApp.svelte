@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { router, navigate } from "./lib/router/router.svelte.js";
+  import { router, navigate, replaceRoute } from "./lib/router/router.svelte.js";
   import { auth } from "./lib/auth/auth-store.svelte.js";
   import { loginRequest } from "./lib/auth/login-request.svelte.js";
   import { canOrganise } from "./lib/auth/organiser-account.js";
@@ -38,7 +38,8 @@
 
   const IN_APP_CREATOR = !!import.meta.env.VITE_ENABLE_INAPP_CREATOR;
   $effect(() => {
-    if (router.route === "create" && !IN_APP_CREATOR) navigate("/site-builder");
+    // In its place: with an entry of its own, Back would land here and be sent on again.
+    if (router.route === "create" && !IN_APP_CREATOR) replaceRoute("/site-builder");
   });
 
   // Opted-in ticket buyers join the organiser's list while they use WoCo

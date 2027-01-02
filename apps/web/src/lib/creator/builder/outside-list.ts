@@ -27,6 +27,25 @@ export function putPicture(events: readonly OutsideEvent[], i: number, href: str
   return at < 0 ? [...events] : changeOutside(events, at, { imageRef });
 }
 
+/** The same for one of many brought over together, told by all it is: a weekly night's dates share an address. Null when it is no longer there to put it on. */
+export function putFoundPicture(events: readonly OutsideEvent[], found: Pick<OutsideEvent, "title" | "starts" | "href">, imageRef: string): OutsideEvent[] | null {
+  const at = events.findIndex((e) => !e.imageRef && e.title === found.title && e.starts === found.starts && e.href === found.href);
+  return at < 0 ? null : changeOutside(events, at, { imageRef });
+}
+
+/** Its words, with a space either side of each: one name is then within another by whole words only. */
+const words = (s: string): string => ` ${s.normalize("NFKD").replace(/\p{M}|['’]/gu, "").toLowerCase().split(/[^\p{L}\p{Nd}]/u).filter(Boolean).join(" ")} `;
+/** It is on the website as a WoCo event too: the same day on this device, and one name within the other. */
+export function alsoOnWoco(e: Pick<OutsideEvent, "title" | "starts">, own: readonly { title: string; startDate: string }[]): boolean {
+  const name = words(e.title);
+  return name.trim().length > 0 && own.some((o) => {
+    const at = new Date(o.startDate), theirs = words(o.title);
+    if (Number.isNaN(at.getTime()) || !theirs.trim()) return false;
+    const day = `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;
+    return day === e.starts.slice(0, 10) && (theirs.includes(name) || name.includes(theirs));
+  });
+}
+
 /** A weekly night has one page and many dates: the same event again, with its date to choose. Null when the address is new. */
 export function anotherDate(events: readonly OutsideEvent[], href: string): OutsideEvent | null {
   const first = events.find((e) => outsideHref(e.href)?.href === href);

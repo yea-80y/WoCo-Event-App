@@ -41,6 +41,7 @@ const OPEN: Record<string, string> = {
   "routes/checkin.ts POST /:id/door-pass": PAID,
   "routes/checkin.ts POST /:id/checkin-roster": PAID,
   "routes/checkin.ts GET /:id/checkin-status": PAID,
+  "routes/checkin.ts POST /:id/resale/stop": STOPS,
   "routes/domains.ts POST /mine": THEIRS,
   "routes/domains.ts POST /remove": STOPS,
   "routes/etherna.ts GET /my-batch": THEIRS,

@@ -59,7 +59,7 @@ export function holdTickets(a: {
       return 0;
     }
     if (a.pool === "own") return supply.available;
-    return resaleReadable() ? () => returnsInStock(event, series, onChainEventId, contract) : null;
+    return resaleReadable(eventId) ? () => returnsInStock(event, series, onChainEventId, contract) : null;
   };
   return reserve(eventId, seriesId, a.quantity, available, seatCap.cap, a.replaceReservationId, a.clientKey, a.ip, {
     pool: a.pool,

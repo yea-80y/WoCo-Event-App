@@ -156,7 +156,7 @@ test("two replacements of one order at once: the second is refused", async () =>
 // ── sending ─────────────────────────────────────────────────────────────────
 
 let n = 0;
-const move = (over: Partial<Move> = {}) => ({ id: `m-${n++}`, eventId: "e", seriesId: "s", onChainEventId: EV, contract, slot: 4, fromSession: "cs_1", toSession: "cs_1", qr: "woco://t/new", to: { email: "b@example.com", buyerName: "Bo" }, ...over }) as Move;
+const move = (over: Partial<Move> = {}) => ({ id: `m-${n++}`, eventId: "e", seriesId: "s", onChainEventId: EV, contract, slot: 4, toOwner: "0xnew", fromSession: "cs_1", toSession: "cs_1", qr: "woco://t/new", to: { email: "b@example.com", buyerName: "Bo" }, ...over }) as Move;
 function ddeps(over: Partial<DDeps> = {}) {
   const w = { calls: [] as string[], mail: [] as Array<Parameters<DDeps["sendTicketEmail"]>[0]>, clock: 1e9 };
   const deps: DDeps = {
@@ -167,7 +167,7 @@ function ddeps(over: Partial<DDeps> = {}) {
     alreadyLedgered: () => false,
     recordUndelivered: () => { w.calls.push("undelivered"); },
     resolveFailures: () => { w.calls.push("resolve"); },
-    replaceDoorEntries: async (_e, t, who) => { w.calls.push(`door:${t[0].edition}:${who.email}:${who.buyerName}`); },
+    replaceDoorEntries: async (_e, t, who) => { assert.equal(t[0]!.owner, "0xnew"); w.calls.push(`door:${t[0].edition}:${who.email}:${who.buyerName}`); },
     saveToAccount: (m) => { w.calls.push(`account:${m.account}`); return true; },
     recordAttendeeEmail: (_e, email) => { w.calls.push(`attendee:${email}`); },
     correctContact: async (s, email) => { w.calls.push(`contact:${s}:${email}`); },

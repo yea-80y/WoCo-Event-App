@@ -174,7 +174,10 @@ test("/orders (the browser's fallback) uses the same erasure rule as the status 
 });
 
 test("a moved ticket's order is named, and answered for by root although the browser never sent it", () => {
-  const moved = () => new Map([[4, { owner: "0x9", root: R("d") }], [5, { owner: "0x8", root: null }]]);
+  const moved = (_id: string, _contract: string, eventId: string) => {
+    assert.equal(eventId, EVENT.eventId, "whose ticket moves must be readable");
+    return new Map([[4, { owner: "0x9", root: R("d") }], [5, { owner: "0x8", root: null }]]);
+  };
   const out = ordersStatus(EVENT, [], deps({ moved }, { [R("d")]: record(undefined, { erasedBy: "request" } as Partial<OrderRecord>) }));
   assert.deepEqual(out.series[0].moved, { "4": { owner: "0x9", root: R("d") }, "5": { owner: "0x8", root: null } });
   assert.deepEqual(out.erased, [R("d")]);

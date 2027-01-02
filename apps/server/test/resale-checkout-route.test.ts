@@ -77,7 +77,7 @@ await new Promise<void>((r) => rpc.listen(0, "127.0.0.1", r));
 process.env[`RPC_URL_${CHAIN}`] = `http://127.0.0.1:${(rpc.address() as AddressInfo).port}`;
 after(() => { rpc.closeAllConnections(); rpc.close(); });
 
-const { FEATURES } = await import("@woco/shared");
+const { COVER_FEE_RATES, FEATURES } = await import("@woco/shared");
 const { __setBeeForTests } = await import("../src/config/swarm.js");
 const { stripeRoutes } = await import("../src/routes/stripe.js");
 const { reservations } = await import("../src/routes/reservations.js");
@@ -328,6 +328,27 @@ test("the stamp is under our tag: nobody can add it or take it off afterwards", 
   assert.deepEqual([tagged(p.metadata), tagged(without)], [true, false]);
 });
 
+test("resold: the buyer pays the booking fee where the organiser pays it on their own; the seller's money and our fee are on the ticket price alone", async () => {
+  const price = { price: "10", currency: "GBP", stripeEnabled: true };
+  for (const [what, payment, orig, again] of [
+    ["the organiser pays the fees", price, 1000, 1069],
+    ["their own %", { ...price, feePassedToCustomer: true, buyerFeePercent: 10 }, 1100, 1100],
+    ["the fees covered", { ...price, feePassedToCustomer: true, coverFees: COVER_FEE_RATES }, 1069, 1069],
+  ] as const) {
+    chain.sold = 40n;
+    supply.__resetSaleSupplyForTests();
+    const id = liveEvent({}, { payment });
+    assert.equal((await checkout(id, undefined, 1, false)).status, 200, what);
+    chain.sold = 50n;
+    supply.__resetSaleSupplyForTests();
+    up(id);
+    assert.equal((await checkout(id, await hold(id))).status, 200, what);
+    assert.deepEqual(sent.map(total), [orig, again], what);
+    assert.deepEqual(sent.map((p) => [p.metadata.unitPriceMinor, p.payment_intent_data.application_fee_amount]), [["1000", sent[0]!.payment_intent_data.application_fee_amount], ["1000", sent[0]!.payment_intent_data.application_fee_amount]], what);
+    sent = [];
+  }
+});
+
 const letGo = (eventId: string, reservationId: string) => post(`/api/events/${eventId}/series/${SERIES}/reserve/release`, { reservationId });
 const lasts = (id: string) => (Date.parse(getReservation(id)!.expiresAt) - Date.now()) / 60_000;
 const settled = async (done: () => boolean) => { for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 10)); };
@@ -404,7 +425,7 @@ test("paid before the page could be closed: the order stands", async () => {
 test("the listings cannot be read once the page is made: try again with the same hold, never sold out", async () => {
   const id = liveEvent();
   up(id);
-  const r = await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: 1, resale: true }), hold = (r.json.data ?? r.json).reservationId as string, bad = join(process.cwd(), ".data", "resale-listings", `${EVENTS[0]!.replace(/^e/, "0")}.json`);
+  const r = await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: 1, resale: true }), hold = (r.json.data ?? r.json).reservationId as string, bad = join(process.cwd(), ".data", "resale-listings", `${id}.${EVENTS[0]!.replace(/^e/, "0")}.json`);
   whileStripeWorks = () => { writeFileSync(bad, "{x"); listings.__restartForTests(); };
   const out = await checkout(id, hold);
   rmSync(bad);

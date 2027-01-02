@@ -6,7 +6,7 @@
  * also owns the clock, the store's intervals and its window/document listeners, so
  * a test can run the real refresh tick and the real "tab came back" handler.
  *
- * Only `sw-update.ts` is swapped (it imports the PWA plugin's virtual module).
+ * `sw-update.ts` is swapped (it imports the PWA plugin's virtual module), and `verify.ts` wrapped (`afterVerify`).
  */
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
@@ -107,11 +107,16 @@ const { transform } = await import("esbuild");
 // Inside the package, so the compiled module resolves `svelte/internal/client`; removed after.
 const out = mkdtempSync(join(here, "../node_modules/.scanner-store-online-"));
 writeFileSync(join(out, "sw-update.js"), "export const takeoverIfNewer = () => Promise.resolve(false);\n");
+writeFileSync(
+  join(out, "verify.js"),
+  `import * as real from ${JSON.stringify(moduleUrl("verify.ts"))};\nexport * from ${JSON.stringify(moduleUrl("verify.ts"))};\n` +
+    "export const verifyTicket = async (...a) => { const v = await real.verifyTicket(...a); await globalThis.__afterVerify?.(); return v; };\n",
+);
 const source = readFileSync(join(scannerDir, "store.svelte.ts"), "utf8").replace("import.meta.env.VITE_API_URL", '""');
 const js = (await transform(source, { loader: "ts", format: "esm" })).code;
 const compiled = compileModule(js, { generate: "client", filename: "store.svelte.js" }).js.code.replace(
   /from "\.\/([\w-]+)\.js"/g,
-  (_m, name: string) => `from ${JSON.stringify(name === "sw-update" ? "./sw-update.js" : moduleUrl(`${name}.ts`))}`,
+  (_m, name: string) => `from ${JSON.stringify(name === "sw-update" || name === "verify" ? `./${name}.js` : moduleUrl(`${name}.ts`))}`,
 );
 writeFileSync(join(out, "store.js"), compiled);
 const storeUrl = pathToFileURL(join(out, "store.js")).href;
@@ -141,6 +146,7 @@ export function resetWorld(): void {
   listeners.clear();
   clock.offsetMs = 0;
   fakeDocument.visibilityState = "hidden";
+  afterVerify(undefined);
 }
 
 /** Wait for background work the store started without awaiting, up to `ms` (a loaded test run is slow). */
@@ -151,6 +157,9 @@ export async function waitFor(cond: () => boolean | Promise<boolean>, ms = 10_00
     await new Promise((r) => setTimeout(r, 10));
   }
 }
+
+/** Runs after a scanned ticket is verified and before anything is decided on it. */
+export const afterVerify = (fn: (() => Promise<void>) | undefined): void => void Object.assign(globalThis, { __afterVerify: fn });
 
 /** Settle background work the store started without awaiting (`void this.sync()`, ...). */
 export async function settle(rounds = 20): Promise<void> {

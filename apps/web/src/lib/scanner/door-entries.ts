@@ -24,6 +24,7 @@ import {
   type DoorEntryLogItem,
   type DoorEntryPlaintext,
   type RosterEntry,
+  type TicketRef,
 } from "@woco/shared";
 import { isExpiredRefusal } from "./pass-gate.js";
 
@@ -81,6 +82,7 @@ function asRosterEntry(p: DoorEntryPlaintext, line: { seriesId: string; edition:
     edition: line.edition,
     ...(typeof p.buyerName === "string" && p.buyerName ? { name: p.buyerName } : {}),
     ...(typeof p.email === "string" && p.email ? { email: p.email } : {}),
+    ...(typeof p.owner === "string" && p.owner ? { owner: p.owner.toLowerCase() } : {}),
     source: "sale",
   };
 }
@@ -127,11 +129,17 @@ export function shouldFetchMore(page: DoorEntriesPage, since: number): boolean {
   return page.more && (page.next > since || page.reset);
 }
 
-/** The door's list: tombstones hide a ticket, the organiser's roster wins, a sale fills the gaps. */
-export function mergeDoorRoster(roster: RosterEntry[], state: DoorEntriesState): RosterEntry[] {
-  const out = roster.filter((r) => !state.tombstones.has(doorTicketKey(r)));
+/**
+ * The door's list: tombstones hide a ticket, the organiser's roster wins, a sale fills the gaps.
+ * Nobody is listed for a ticket that has another code by now (`codeNow`, lowercase): it was sold on or
+ * replaced, and a check-in by name would let in whoever had it before.
+ */
+export function mergeDoorRoster(roster: RosterEntry[], state: DoorEntriesState, codeNow: (t: TicketRef) => string | undefined): RosterEntry[] {
+  const theirs = (r: RosterEntry) => !r.owner || (codeNow(r) ?? r.owner) === r.owner;
+  const sold = (r: RosterEntry) => { const e = state.entries.get(doorTicketKey(r)); return !!e && theirs(e); };
+  const out = roster.filter((r) => !state.tombstones.has(doorTicketKey(r)) && theirs(r) && (r.name || r.email || !sold(r)));
   const have = new Set(out.map(doorTicketKey));
-  for (const [key, entry] of state.entries) if (!have.has(key)) out.push(entry);
+  for (const [key, entry] of state.entries) if (!have.has(key) && theirs(entry)) out.push(entry);
   return out;
 }
 

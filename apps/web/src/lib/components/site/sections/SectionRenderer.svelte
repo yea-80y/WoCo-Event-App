@@ -52,7 +52,7 @@
     {#if section.type === 'richText'}
       <RichTextSection {section} />
     {:else if section.type === 'gallery'}
-      <GallerySection {section} {gatewayUrl} />
+      <GallerySection {section} {gatewayUrl} {editing} />
     {:else if section.type === 'image'}
       <ImageSection {section} {gatewayUrl} />
     {:else if section.type === 'eventsGrid'}

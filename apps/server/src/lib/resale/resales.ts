@@ -1,7 +1,7 @@
 /**
  * Resold tickets: who bought which ticket from whom, and which of the two is owed money.
  *
- *   .data/resales/{id}.json - one file per ticket a paid order took from a listing, fsynced.
+ *   .data/resales/{eventId}.{account}.{id}.json - one file per ticket a paid order took from a listing, fsynced.
  *
  *   claimed --> moving --the buyer has it------> owed -------> paid
  *      |  \        \----it never moved, or the
@@ -14,21 +14,20 @@
  * alarms until an operator retries or resolves it. worker.ts moves the money.
  *
  * MUST SURVIVE RESTARTS: losing an open row leaves somebody unpaid and nobody knowing. A file
- * that will not parse is never overwritten; no ticket is sold on until it is restored, payouts
- * wait, and `/api/health` `resales` alarms.
+ * that will not parse is never overwritten; until it is restored no ticket of its event is sold
+ * on, its organiser's payouts wait, and `/api/health` `resales` alarms. Nobody else is affected.
  */
 
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../marketing/persist.js";
 import { moveOfResale } from "../ticket-move/store.js";
+import { Damage, loadScoped, scopedName, type About } from "../util/scoped-files.js";
 import { CARD_WINDOW_MS } from "./card-limit.js";
 import type { ResaleRefund } from "./refund-mark.js";
 
 const DIR = join(process.cwd(), ".data", "resales");
 const TAG = "resales";
-const FILE_RE = /^[0-9a-f-]{36}\.json$/;
 
 export type ResaleState = "claimed" | "moving" | "owed" | "paid" | "buyer-owed" | "unwound" | "dropped" | "manual";
 export type Side = "seller" | "buyer";
@@ -97,8 +96,7 @@ const NEXT: Record<ResaleState, ResaleState[]> = {
 
 const STATES = Object.keys(NEXT);
 const rows = new Map<string, Resale>();
-const unreadable = new Set<string>();
-let dirUnreadable = false;
+const damage = new Damage();
 let loaded = false;
 
 const isParty = (p: Partial<Party> | undefined) =>
@@ -119,34 +117,21 @@ function isResale(x: unknown, id: string): x is Resale {
 function ensureLoaded(): void {
   if (loaded) return;
   loaded = true;
-  if (!existsSync(DIR)) return;
-  let names: string[];
-  try {
-    names = readdirSync(DIR).filter((n) => FILE_RE.test(n));
-  } catch (err) {
-    dirUnreadable = true;
-    console.error(`[resales] ${DIR} cannot be listed - no ticket can be sold on until it is restored:`, err);
-    return;
-  }
-  for (const name of names) {
-    const id = name.slice(0, -5);
-    try {
-      const r = JSON.parse(readFileSync(join(DIR, name), "utf-8")) as unknown;
-      if (!isResale(r, id)) throw new Error("unrecognised shape");
-      rows.set(id, r);
-    } catch (err) {
-      unreadable.add(id);
-      console.error(`[resales] ${name} is unreadable and left untouched:`, err);
-    }
-  }
+  loadScoped({ dir: DIR, tag: TAG, rows, damage, read: (x, id) => (isResale(x, id) ? x : null), aboutOf });
 }
 
-const save = (r: Resale): boolean => writeJsonAtomic(join(DIR, `${r.id}.json`), r, TAG);
+/** Seller and buyer paid the same account (`claimResale`). */
+const aboutOf = (r: Pick<Resale, "eventId" | "seller">): About => ({ eventId: r.eventId, account: r.seller.account });
 
-/** False while a row on disk cannot be read: it could be about any sale. */
-export function resalesReadable(): boolean {
+function save(r: Resale): boolean {
+  const name = scopedName(r.id, aboutOf(r));
+  return name !== null && writeJsonAtomic(join(DIR, name), r, TAG);
+}
+
+/** False while a row on disk that could be about this event, or this account, cannot be read. Asked about neither: any row. */
+export function resalesReadable(about?: Partial<About>): boolean {
   ensureLoaded();
-  return !dirUnreadable && unreadable.size === 0;
+  return !damage.touches(about);
 }
 
 /** Nobody has the ticket for certain yet, or somebody is still to be refunded. */
@@ -155,7 +140,7 @@ export const isUnsettled = (r: Pick<Resale, "state">): boolean => UNSETTLED.has(
 
 /** The ticket never left the seller: no move was made for this row, or it was called off for good. Throws when that cannot be read. */
 function neverMoved(r: Resale): boolean {
-  const m = moveOfResale(r.id);
+  const m = moveOfResale(r);
   return m ? m.state === "aborted" : !r.moveId;
 }
 
@@ -173,27 +158,29 @@ function fateOf(r: Resale): ListingFate {
   return neverMoved(r) ? { kind: "free" } : { kind: "gone", why: "CHECKED_IN" };
 }
 
-/** The rows' word on every listing that has one, which is final: the listing's own state follows it. Null while it cannot be read. */
-export function listingFates(): Map<string, ListingFate> | null {
-  if (!resalesReadable()) return null;
-  const out = new Map<string, ListingFate>();
-  try {
-    for (const r of rows.values()) {
-      const was = out.get(r.listingId), f = fateOf(r);
-      // Several orders may have given it up: one reason among them is enough.
-      if (!was || (was.kind === "free" && (f.kind !== "free" || !was.why))) out.set(r.listingId, f);
+/** The rows' word on a listing, which is final: the listing's own state follows it. Undefined: no row. Null: cannot be read. One walk of the rows for any number of listings. */
+export function listingFates(): (l: { id: string; eventId: string }) => ListingFate | null | undefined {
+  ensureLoaded();
+  const out = new Map<string, ListingFate | null>();
+  for (const r of rows.values()) {
+    const was = out.get(r.listingId);
+    let f: ListingFate | null;
+    try {
+      f = fateOf(r);
+    } catch {
+      f = null;
     }
-  } catch {
-    return null;
+    // Several orders may have given it up: one reason among them is enough. Only one can have it, and that settles it.
+    if (was === undefined || (f !== null && f.kind !== "free") || (was !== null && was.kind === "free" && (f === null || !was.why))) out.set(r.listingId, f);
   }
-  return out;
+  return (l) => (resalesReadable({ eventId: l.eventId }) ? out.get(l.id) : null);
 }
 
-export function fateOfListing(listingId: string): ListingFate | null {
-  if (!resalesReadable()) return null;
+export function fateOfListing(l: { id: string; eventId: string }): ListingFate | null {
+  if (!resalesReadable({ eventId: l.eventId })) return null;
   try {
     for (const r of rows.values()) {
-      const f = r.listingId === listingId ? fateOf(r) : null;
+      const f = r.listingId === l.id ? fateOf(r) : null;
       if (f && f.kind !== "free") return f;
     }
   } catch {
@@ -202,9 +189,9 @@ export function fateOfListing(listingId: string): ListingFate | null {
   return { kind: "free" };
 }
 
-/** The tickets this order took from listings, `dropped` ones included. Throws while a row cannot be read. */
-export function resalesOfBuyer(sessionId: string): Resale[] {
-  if (!resalesReadable()) throw new Error("resales cannot be read");
+/** The tickets this order took from listings, `dropped` ones included. Throws while a row of its event cannot be read; with no event on record, any row. */
+export function resalesOfBuyer(sessionId: string, eventId: string | undefined): Resale[] {
+  if (!resalesReadable({ eventId })) throw new Error("resales cannot be read");
   return [...rows.values()].filter((r) => r.buyer.sessionId === sessionId).sort(oldestFirst).map((r) => ({ ...r }));
 }
 
@@ -217,15 +204,15 @@ export type NewResale = Pick<
 const sellersMoney = (r: Resale): boolean => r.state !== "dropped" && r.state !== "buyer-owed" && r.state !== "unwound" && r.owes !== "buyer";
 const ENDED = new Set<ResaleState>(["paid", "unwound", "dropped"]);
 
-/** Tickets of this card that sold inside the window, or are being bought. Null while a row cannot be read. */
-export function soldForCard(tag: string, now = Date.now()): Resale[] | null {
-  if (!resalesReadable()) return null;
+/** Tickets of this card that sold inside the window, or are being bought. Null while a row of its event cannot be read. */
+export function soldForCard(tag: string, eventId: string, now = Date.now()): Resale[] | null {
+  if (!resalesReadable({ eventId })) return null;
   return [...rows.values()].filter((r) => r.sellerCard === tag && sellersMoney(r) && (!ENDED.has(r.state) || now - Date.parse(r.stateAt) < CARD_WINDOW_MS)).map((r) => ({ ...r }));
 }
 
 /** Take the card's tag off every row it no longer counts on. One whose refund can still come back keeps it until then. */
 export function dropCardTags(now = Date.now()): number {
-  if (!resalesReadable()) return 0;
+  ensureLoaded();
   let n = 0;
   for (const r of [...rows.values()]) {
     const over = ENDED.has(r.state) || (r.state === "manual" && !!r.resolved);
@@ -247,14 +234,20 @@ export function isBeingBought(at: { eventId: string; seriesId: string; slot: num
   return false;
 }
 
+/** Every ticket a paid order has that has not changed hands yet. */
+export function beingBought(): Array<{ eventId: string; seriesId: string; slot: number }> {
+  ensureLoaded();
+  return [...rows.values()].filter((r) => r.state === "claimed" || r.state === "moving").map(({ eventId, seriesId, slot }) => ({ eventId, seriesId, slot }));
+}
+
 /** Nobody has this listing's ticket or is being given it. False when the rows cannot be read. */
 export function isClaimable(listingId: string, at: { eventId: string; seriesId: string; slot: number }): boolean {
-  return fateOfListing(listingId)?.kind === "free" && !isBeingBought(at);
+  return fateOfListing({ id: listingId, eventId: at.eventId })?.kind === "free" && !isBeingBought(at);
 }
 
 /** `isClaimable` for many listings, in one walk of the rows: they are kept for good, and this is asked on every page view and scan. */
 export function claimableNow(): typeof isClaimable {
-  if (!resalesReadable()) return () => false;
+  ensureLoaded();
   const taken = new Set<string>(), buying = new Set<string>();
   const key = (t: { eventId: string; seriesId: string; slot: number }): string => JSON.stringify([t.eventId, t.seriesId, t.slot]);
   for (const r of rows.values()) {
@@ -265,7 +258,7 @@ export function claimableNow(): typeof isClaimable {
       taken.add(r.listingId);
     }
   }
-  return (listingId, at) => !taken.has(listingId) && !buying.has(key(at));
+  return (listingId, at) => resalesReadable({ eventId: at.eventId }) && !taken.has(listingId) && !buying.has(key(at));
 }
 
 /**
@@ -274,7 +267,6 @@ export function claimableNow(): typeof isClaimable {
  * the ticket, a row cannot be read, the amounts make no sense, or it did not reach disk.
  */
 export function claimResale(input: NewResale, now = Date.now()): Resale | null {
-  if (!resalesReadable()) return null;
   const { refundMinor, unwindMinor } = input;
   // Never more back to the seller than the buyer paid for it.
   if (!Number.isSafeInteger(refundMinor) || !Number.isSafeInteger(unwindMinor) || refundMinor <= 0 || unwindMinor < refundMinor) return null;
@@ -322,7 +314,7 @@ export function updateResale(id: string, patch: Patch, now = Date.now()): Resale
   const entering = patch.state !== undefined && patch.state !== r.state;
   if (entering && !NEXT[r.state].includes(patch.state!)) throw new Error(`resale ${id} cannot go from ${r.state} to ${patch.state}`);
   // Its order pays for the ticket another way from here: a ticket on the move is past that.
-  if (entering && patch.state === "dropped" && moveOfResale(id)) throw new Error(`resale ${id} has a move and cannot be dropped`);
+  if (entering && patch.state === "dropped" && moveOfResale(r)) throw new Error(`resale ${id} has a move and cannot be dropped`);
   const next: Resale = {
     ...r,
     ...(entering ? { attempts: 0, waiting: undefined, waitingSeen: undefined, nextAt: undefined, lastError: undefined, owes: undefined, stateAt: at } : {}),
@@ -356,7 +348,8 @@ export function dropResale(id: string, closeAs?: string, now = Date.now()): bool
 export function mayMove(id: string): boolean {
   ensureLoaded();
   try {
-    return rows.get(id)?.state === "claimed" && !moveOfResale(id);
+    const r = rows.get(id);
+    return r?.state === "claimed" && !moveOfResale(r);
   } catch {
     return false;
   }
@@ -377,9 +370,9 @@ export function getResale(id: string): Resale | null {
   return r ? { ...r } : null;
 }
 
-/** The resale a Stripe refund was made for. Throws while a row cannot be read: "none" would be a guess about money. */
-export function resaleOfRefund(refundId: string): { kind: ResaleRefund; resaleId: string } | undefined {
-  if (!resalesReadable()) throw new Error("resales cannot be read");
+/** The resale a refund from this Stripe account was made for. Throws while a row of that account cannot be read: "none" would be a guess about money. */
+export function resaleOfRefund(refundId: string, account: string): { kind: ResaleRefund; resaleId: string } | undefined {
+  if (!resalesReadable({ account })) throw new Error("resales cannot be read");
   for (const r of rows.values()) {
     if (r.refund?.id === refundId) return { kind: r.refund.to === "seller" ? "seller" : "unwind", resaleId: r.id };
   }
@@ -388,10 +381,10 @@ export function resaleOfRefund(refundId: string): { kind: ResaleRefund; resaleId
 
 /**
  * Whether money went back on this sale for a resale since `sinceIso`: a payout whose sum was
- * fixed then would pay it again. True while a row cannot be read.
+ * fixed then would pay it again. True while a row of its account cannot be read.
  */
-export function resaleRefundedSince(sessionId: string, sinceIso: string): boolean {
-  if (!resalesReadable()) return true;
+export function resaleRefundedSince(sessionId: string, sinceIso: string, account: string): boolean {
+  if (!resalesReadable({ account })) return true;
   for (const r of rows.values()) {
     if (r.refund && r[r.refund.to].sessionId === sessionId && r.refund.at >= sinceIso) return true;
   }
@@ -414,8 +407,8 @@ export function dueResales(now = Date.now()): Resale[] {
  * theirs is not known, or a refund of ours is about to land on the same payment. A seller
  * waiting to be paid does not hold up the buyer, nor the other way round.
  */
-export function resaleHoldsRefund(sessionId: string): boolean {
-  if (!resalesReadable()) return true;
+export function resaleHoldsRefund(sessionId: string, eventId: string): boolean {
+  if (!resalesReadable({ eventId })) return true;
   for (const r of rows.values()) {
     if (r.state === "claimed" || r.state === "moving") {
       if (r.seller.sessionId === sessionId || r.buyer.sessionId === sessionId) return true;
@@ -428,11 +421,11 @@ const onItsWay = (r: Resale) => (r.state === "paid" || r.state === "unwound") &&
 
 /**
  * Resale refunds that have not left an account's balance yet, by the payment each will come
- * from: money a payout must not take. Null while a row cannot be read. Until it is known
+ * from: money a payout must not take. Null while a row of this account cannot be read. Until it is known
  * whether the ticket moved, the buyer's larger share is counted.
  */
 export function resaleReserve(account: string): Array<{ sessionId: string; currency: string; amount: number }> | null {
-  if (!resalesReadable()) return null;
+  if (!resalesReadable({ account })) return null;
   const out: Array<{ sessionId: string; currency: string; amount: number }> = [];
   for (const r of rows.values()) {
     if (!(isUnsettled(r) || (r.state === "manual" && !r.resolved) || onItsWay(r))) continue;
@@ -475,7 +468,7 @@ export function openResales(now = Date.now()): Array<Resale & { needsOperator: b
 export function resalesHealth(now = Date.now()) {
   const open = openResales(now);
   const alarmed = open.filter((r) => r.needsOperator).length;
-  return { ok: resalesReadable() && alarmed === 0, open: open.length, needsOperator: alarmed, unreadable: unreadable.size, dirUnreadable };
+  return { ok: resalesReadable() && alarmed === 0, open: open.length, needsOperator: alarmed, unreadable: damage.files, dirUnreadable: damage.dir };
 }
 
 /**
@@ -502,7 +495,6 @@ export function decideManual(id: string, d: { retry: true } | { by: string; reas
 /** Tests only: forget memory, as a restart would. */
 export function __restartForTests(): void {
   rows.clear();
-  unreadable.clear();
-  dirUnreadable = false;
+  damage.clear();
   loaded = false;
 }
