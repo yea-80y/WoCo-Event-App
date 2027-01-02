@@ -45,6 +45,7 @@ import {
   type EncryptedRoster,
   type EventFeed,
   type EventResaleState,
+  resaleStopsAt,
 } from "@woco/shared";
 import type { AppEnv } from "../types.js";
 import { isTicketVoid, reissuedOwners, saleHolding } from "../lib/stripe/ticket-sales.js";
@@ -53,6 +54,7 @@ import { codeNow, liveDoorDeps } from "../lib/resale/door-live.js";
 import { doorList } from "../lib/resale/door-list.js";
 import { liveDoorListDeps } from "../lib/resale/door-list-live.js";
 import { resellableKind } from "../lib/resale/eligible.js";
+import { waitsFor } from "../lib/resale/opening.js";
 import { resaleStopped, stopResale } from "../lib/resale/stops.js";
 import { listingsReadable, openListingsOf } from "../lib/resale/store.js";
 import { heldFor } from "../lib/event/reservation-store.js";
@@ -245,7 +247,7 @@ checkinOrganiser.get("/:id/checkin-status", requireAuthEvenIfBlocked, async (c) 
     ok: true,
     data: {
       checkedIn: uniqueTickets.size, bySeries, lastCheckinAt: checkins.at(-1)?.at ?? null,
-      ...(canResell(eventId, event) ? { resale: resaleNow(eventId, event) } : {}),
+      ...(canResell(eventId, event) ? { resale: await resaleNow(eventId, event) } : {}),
     },
   });
 });
@@ -257,10 +259,14 @@ const canResell = (eventId: string, event: Pick<EventFeed, "series">): boolean =
 });
 
 /** What an organiser is told before they switch resale off or stop it. Null = not known now. */
-const resaleNow = (eventId: string, event: Pick<EventFeed, "series">): EventResaleState => {
-  const ids = event.series.map((s) => s.seriesId);
+const resaleNow = async (eventId: string, event: EventFeed): Promise<EventResaleState> => {
+  const ids = event.series.map((s) => s.seriesId), stopped = resaleStopped(eventId);
+  const on = stopped === false && Date.now() < resaleStopsAt(event, null);
+  const waits = on ? await Promise.all(event.series.filter((s) => !s.seating && !s.gate).map((s) => waitsFor(event, s.seriesId, Infinity))) : [];
+  const names = [...new Set(waits.flatMap((w) => w ?? []))];
   return {
-    stopped: resaleStopped(eventId),
+    stopped,
+    waitsFor: !on || (names.length === 0 && waits.includes(null)) ? null : names,
     listed: listingsReadable(eventId) ? ids.reduce((n, id) => n + openListingsOf(eventId, id).filter((l) => !l.winding).length, 0) : null,
     buying: ids.reduce((n, id) => n + heldFor(eventId, id, "resale"), 0),
   };

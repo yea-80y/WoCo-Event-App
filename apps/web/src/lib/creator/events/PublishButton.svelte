@@ -25,6 +25,7 @@
     description: string;
     totalSupply: number;
     wave?: string;
+    tierId?: string;
     saleStart?: string;
     saleEnd?: string;
     payment?: import("@woco/shared").PaymentConfig;
@@ -330,6 +331,7 @@
               ? { editionCommon: manifests[i]!.editionCommon, seating: { bands: s.seating.bands } }
               : { editionBodies: manifests[i]!.editionBodies }),
             ...(s.wave ? { wave: s.wave } : {}),
+            ...(s.tierId ? { tierId: s.tierId } : {}),
             ...(s.saleStart ? { saleStart: saleBound(s.saleStart) } : {}),
             ...(s.saleEnd ? { saleEnd: saleBound(s.saleEnd) } : {}),
             ...(s.payment ? { payment: s.payment } : {}),

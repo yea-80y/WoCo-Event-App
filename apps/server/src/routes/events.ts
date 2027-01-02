@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { streamText } from "hono/streaming";
 import type { Hex0x, CreateEventV3Request, UpdateEventMetaRequest, EventDirectoryEntry } from "@woco/shared";
 import { isValidXWingPublicKey } from "@woco/shared/crypto/xwing";
-import { FEATURES, BUYER_FEE_FLOOR_PCT, COVER_FEE_RATES, EVENT_GONE, EVENT_TEXT_LIMITS, MIN_TICKET_PRICE, ticketPriceMeetsMinimum, geoWithinSizeLimit, eventHasPlace, EVENT_PLACE_REQUIRED, readResaleSetting } from "@woco/shared";
+import { FEATURES, BUYER_FEE_FLOOR_PCT, COVER_FEE_RATES, EVENT_GONE, EVENT_TEXT_LIMITS, MIN_TICKET_PRICE, ticketPriceMeetsMinimum, geoWithinSizeLimit, eventHasPlace, EVENT_PLACE_REQUIRED, readResaleSetting, readTierId } from "@woco/shared";
 import type { AppEnv } from "../types.js";
 import { requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { cancellationGate, withCancellation } from "../lib/event/cancellations.js";
@@ -282,6 +282,9 @@ events.post("/", requireAuth, async (c) => {
       return c.json({ ok: false, error: `Duplicate seriesId in this event: ${s.seriesId}` }, 400);
     }
     seenSeriesIds.add(s.seriesId);
+    if (s.tierId !== undefined && !readTierId(s.tierId)) {
+      return c.json({ ok: false, error: `Series ${s.seriesId}: tierId must be 1-64 letters, digits, hyphens or underscores` }, 400);
+    }
     const boundsRefusal = saleBoundsRefusal(s);
     if (boundsRefusal) {
       return c.json({ ok: false, error: `Series ${s.seriesId}: ${boundsRefusal}` }, 400);

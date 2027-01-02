@@ -255,9 +255,12 @@ test("without a hold: given one there and then, and refused while somebody holds
   assert.deepEqual([r.status, /Other buyers are holding/.test(r.json.error), sent.length], [409, true, 1]);
 });
 
+/** Resale started before the organiser had sold out. */
+const EARLY = { resale: { stopsMinutesAfterStart: -60, beforeSoldOut: true } };
+
 test("the organiser still has tickets: a resale order is stamped and held to its times, one for their own says nothing of it", async () => {
   chain.sold = 40n;
-  const id = liveEvent();
+  const id = liveEvent(EARLY);
   up(id);
   const held = await hold(id);
   assert.equal((await checkout(id, held)).status, 200);
@@ -268,9 +271,21 @@ test("the organiser still has tickets: a resale order is stamped and held to its
   assert.doesNotMatch(JSON.stringify(sent[1]), /resale|request_three_d_secure/i);
 });
 
+test("the organiser adds tickets while somebody is buying a resold one: theirs still sells, and nobody new may begin", async () => {
+  const id = liveEvent();
+  up(id);
+  up(id);
+  const held = await hold(id);
+  chain.sold = 40n;
+  supply.__resetSaleSupplyForTests();
+  const late = await post("/api/stripe/create-checkout", { eventId: id, seriesId: SERIES, claimerEmail: "late@example.com", quantity: 1, resale: true });
+  assert.deepEqual([late.status, sent.length], [409, 0], "one who comes with no hold is new");
+  assert.equal((await checkout(id, held)).status, 200);
+});
+
 test("the hold is of one kind and the request of the other: hold again, either way round", async () => {
   chain.sold = 40n;
-  const id = liveEvent();
+  const id = liveEvent(EARLY);
   up(id);
   for (const resale of [true, false]) {
     const r = await checkout(id, await hold(id, 1, undefined, undefined, resale), 1, !resale);
@@ -520,7 +535,7 @@ test("not on sale yet, an unreadable date, a holders-only ticket, or resale off:
 
 test("the ticket put up goes while the chain is read: refused, not charged", async () => {
   chain.sold = 40n;
-  const id = liveEvent(), l = up(id), held = await hold(id);
+  const id = liveEvent(EARLY), l = up(id), held = await hold(id);
   chain.onEvent = () => void listings.closeListing(l.id, "WITHDRAWN");
   const r = await checkout(id, held);
   assert.deepEqual([r.status, sent.length], [409, 0]);

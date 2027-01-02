@@ -147,6 +147,7 @@ export async function createEventV2(opts: {
     signedManifest: SignedManifestV2;
     editionBodies: EditionV1Body[];
     wave?: string;
+    tierId?: string;
     saleStart?: string;
     saleEnd?: string;
     payment?: import("@woco/shared").PaymentConfig;
@@ -283,6 +284,7 @@ export async function createEventV2(opts: {
         swarmManifestRef,
         manifestRef: manifestDigestHex,
         ...(s.wave ? { wave: s.wave } : {}),
+        ...(s.tierId ? { tierId: s.tierId } : {}),
         ...(s.saleStart ? { saleStart: s.saleStart } : {}),
         ...(s.saleEnd ? { saleEnd: s.saleEnd } : {}),
         ...(s.payment ? { payment: s.payment } : {}),

@@ -13,6 +13,7 @@ function world(sorts: Sort[]) {
   const down: string[] = [];
   let looked = 0;
   const deps: CheckoutDeps = {
+    openToNewBuyers: async () => { throw new Error("never asked for a buyer who has a hold, or once resale is over"); },
     returnsFor: () => sorts.map((_, i) => listing(i)),
     sellable: async (l) => {
       looked++;
@@ -50,14 +51,17 @@ test("those who came first keep what is left", async () => {
 
 test("coming down, or resale stopped: a hold given in time may pay, one too old for another page is told resale has closed", async () => {
   const at = Date.parse("2026-02-01T00:00:00Z"), w = world(["good"]);
-  const winding = { ...w.deps, returnsFor: () => [{ ...listing(0), winding: { why: "WITHDRAWN", at: new Date(at).toISOString() } } as ResaleListing] };
+  const winding = { ...w.deps, openToNewBuyers: async () => true, returnsFor: () => [{ ...listing(0), winding: { why: "WITHDRAWN", at: new Date(at).toISOString() } } as ResaleListing] };
   const ends = (heldAt: number | null, deps: CheckoutDeps, newBuyers = true) => planCheckout(ask({ heldAt, wanted: { ...wanted, newBuyers } }), deps);
   assert.deepEqual(await ends(at - 1, winding), { kind: "ok" });
   assert.deepEqual(await ends(at + 1, winding), { kind: "sold-out" }, "came after it began to come down");
   assert.deepEqual(await ends(null, winding), { kind: "sold-out", over: true });
   assert.deepEqual(await ends(at, w.deps, false), { kind: "ok" });
   assert.deepEqual(await ends(null, w.deps, false), { kind: "sold-out", over: true });
-  assert.deepEqual(await ends(null, w.deps), { kind: "ok" }, "still on sale to anybody");
+  const open = (answer: boolean | null): CheckoutDeps => ({ ...w.deps, openToNewBuyers: async (e, s) => { assert.deepEqual([e, s], ["e", "s"]); return answer; } });
+  assert.deepEqual(await ends(null, open(true)), { kind: "ok" }, "still on sale to anybody");
+  assert.deepEqual(await ends(null, open(false)), { kind: "sold-out", over: true }, "the organiser has tickets of their own again");
+  assert.deepEqual(await ends(null, open(null)), { kind: "unknown" }, "not known is not sold out");
 });
 
 test("a definite no comes off sale there and then; what was not read says nothing about the ticket", async () => {
@@ -111,7 +115,7 @@ test("what only those who came first may have serves them first, if it is still 
   const plan = (down: number[], sorts: Sort[], holds: number[], over: Partial<CheckoutAsk> = {}) => {
     const w = world(sorts);
     const all = sorts.map((_, i) => ({ ...listing(i), ...(i < down.length ? { winding: { why: "WITHDRAWN", at: new Date(T + down[i]!).toISOString() } } : {}) }) as ResaleListing);
-    return planCheckout(ask({ heldAt: T + 100, heldBefore: holds.length, heldBy: (at) => holds.filter((h) => T + h <= at).length, ...over }), { ...w.deps, returnsFor: () => all });
+    return planCheckout(ask({ heldAt: T + 100, heldBefore: holds.length, heldBy: (at) => holds.filter((h) => T + h <= at).length, ...over }), { ...w.deps, returnsFor: () => all, openToNewBuyers: async () => true });
   };
   assert.deepEqual(await plan([10], ["good", "good"], [0]), { kind: "ok" }, "the earlier buyer has theirs");
   assert.deepEqual(await plan([10], ["good", "good"], [20]), { kind: "sold-out" }, "they came too late for it as well");

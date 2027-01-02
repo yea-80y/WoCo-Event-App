@@ -404,6 +404,8 @@ export interface SeriesSummary {
   price: number;
   /** Sales phase label e.g. "Early Bird", "General Release" */
   wave?: string;
+  /** The ticket it is a wave of: the same on each. Read through `wavesOf`. */
+  tierId?: string;
   /** ISO datetime when this series opens for claims (server-enforced) */
   saleStart?: string;
   /** ISO datetime when this series closes for claims (server-enforced) */
@@ -508,6 +510,7 @@ export interface CreateEventV3Request {
     /** Seated series only: band prices (see `SeriesSeating`). */
     seating?: SeriesSeating;
     wave?: string;
+    tierId?: string;
     saleStart?: string;
     saleEnd?: string;
     payment?: PaymentConfig;

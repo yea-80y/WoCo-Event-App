@@ -29,6 +29,8 @@ export interface EventResaleState {
   listed: number | null;
   /** Tickets somebody is paying for now: those sales finish whatever the organiser does. */
   buying: number;
+  /** The organiser's own tickets, by name, that have to go before anybody new can buy a resold one. Null = not known, or resale is off or over. */
+  waitsFor: string[] | null;
 }
 
 /**
@@ -36,6 +38,15 @@ export interface EventResaleState {
  * always states its own setting, so changing this never touches one already published. Null = off.
  */
 export const RESALE_NEW_EVENT: ResaleSetting | null = { stopsMinutesAfterStart: RESALE_STOP_DEFAULT_MIN };
+
+/** Null = none, or not one: the ticket type stands alone. */
+export const readTierId = (v: unknown): string | null => (typeof v === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(v) ? v : null);
+
+/** A ticket sold in waves is a ticket type for each. All of them, `one` included. */
+export function wavesOf<S extends { tierId?: string }>(series: readonly S[], one: S): S[] {
+  const id = readTierId(one.tierId);
+  return id ? series.filter((s) => readTierId(s.tierId) === id) : [one];
+}
 
 const MIN_MS = 60_000;
 

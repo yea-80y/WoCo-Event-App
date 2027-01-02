@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { Wallet } from "ethers";
-import { FEATURES, type EventFeed } from "@woco/shared";
+import { FEATURES, buildEditionTree, signManifestV2, type EditionV1Body, type EventFeed, type ManifestV2Body } from "@woco/shared";
 import { enableFeature } from "./helpers/features.js";
 import { startFakeBee, type FakeBee } from "./helpers/fake-bee.js";
 import { signedRequest } from "./helpers/signed-request.js";
@@ -72,6 +72,26 @@ const create = async (resale: unknown) => {
   const r = await signedRequest(app, HOST, ORG, "POST", "/api/events", { event, series: [{ seriesId: "BAD" }], image: "data:image/png;base64,AAAA" });
   return ((await r.json()) as { error: string }).error;
 };
+
+test("create: which waves are one ticket is a short id, or not said", async () => {
+  const say = async (tierId: unknown) => {
+    const event = { title: "Night", startDate: "2099-01-01T19:00:00.000Z", endDate: "2099-01-02T00:00:00.000Z", description: "", location: "The Venue", geo: GEO };
+    const r = await signedRequest(app, HOST, ORG, "POST", "/api/events", { event, series: [{ seriesId: "series-0001", totalSupply: 1, tierId }], image: "data:image/png;base64,AAAA" });
+    return ((await r.json()) as { error: string }).error;
+  };
+  for (const v of ["", "a b", "x".repeat(65), 7, null, {}]) assert.match(await say(v), /tierId must be/, JSON.stringify(v));
+  for (const v of [undefined, randomUUID(), "t_1"]) assert.match(await say(v), /missing signedManifest/, JSON.stringify(v));
+
+  const issuer = Wallet.createRandom(), key = Uint8Array.from(Buffer.from(issuer.privateKey.slice(2), "hex")), seriesId = "series-0001", tierId = randomUUID();
+  const bodies = [1, 2].map((edition): EditionV1Body => ({ format: "woco.edition.v1", seriesId, edition, metadata: { name: "GA" }, issuer: issuer.address.toLowerCase() as `0x${string}` }));
+  const body = { format: "woco.manifest.v2", totalSupply: 2, issuer: issuer.address.toLowerCase(), encoding: "cbor-v1", treeScheme: "oz-simple-v1", metadataRoot: buildEditionTree(bodies).root } as ManifestV2Body;
+  const feed = await service.createEventV2({
+    eventId: randomUUID(), title: "Night", description: "", startDate: "2099-01-01T19:00:00.000Z", endDate: "2099-01-02T00:00:00.000Z", location: "The Venue", geo: GEO,
+    creatorAddress: ORG.address.toLowerCase() as `0x${string}`, imageData: new Uint8Array([1, 2, 3]), skipAutoList: true, gatewayUrl: "https://gateway.woco-net.com",
+    series: [{ seriesId, name: "GA", description: "", totalSupply: 2, signedManifest: signManifestV2(body, key), editionBodies: bodies, tierId }],
+  });
+  assert.equal(feed.series[0]!.tierId, tierId, "kept on the event");
+});
 
 test("create: a setting that says nothing usable is refused, and none at all while resale is off for WoCo", async () => {
   for (const v of [...BAD, null]) assert.match(await create(v), /^resale must say when it stops/, JSON.stringify(v));

@@ -63,6 +63,13 @@ export function buyingText(buying: number): string {
   return `${buying === 1 ? "1 resale ticket is" : `${buying} resale tickets are`} being bought right now.`;
 }
 
+/** Why nobody can buy one yet, for an organiser who wonders. */
+export function waitingText(waitsFor: string[] | null): string {
+  if (!waitsFor?.length) return "";
+  const names = waitsFor.length > 3 ? `${waitsFor.slice(0, 3).join(", ")} and ${waitsFor.length - 3} more` : waitsFor.join(", ").replace(/, ([^,]*)$/, " and $1");
+  return `Waiting for your own tickets to sell: ${names}. People can put theirs up now, but nobody can buy one until yours have gone or their sales have closed.`;
+}
+
 /** What switching it off does to the people already in the middle of it. */
 export function switchOffText(state: EventResaleState): string {
   const up = state.listed ? `${state.listed === 1 ? "1 ticket is" : `${state.listed} tickets are`} up for resale. ` : "";

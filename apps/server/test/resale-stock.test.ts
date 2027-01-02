@@ -32,6 +32,7 @@ const { __setBeeForTests } = await import("../src/config/swarm.js");
 const gate = await import("../src/lib/legal/notice-gate.js");
 const record = await import("../src/lib/event/feed-signer-record.js");
 const service = await import("../src/lib/event/service.js");
+const registry = await import("../src/lib/event/onchain-registry.js");
 const supply = await import("../src/lib/chain/sale-supply.js");
 const { FEATURES } = await import("@woco/shared");
 const accounts = await import("../src/lib/stripe/accounts.js");
@@ -153,9 +154,11 @@ test("sold out, then one ticket is put up: it shows as available and one buyer c
   assert.equal(await available(id), 1, "a page never reads a hold as sold out");
 });
 
+const EARLY = { resale: { stopsMinutesAfterStart: -60, beforeSoldOut: true } };
+
 test("the organiser's own and those put up are two stocks: counted, held and sold out apart", async () => {
   chain = async () => ({ event: { totalSupply: 50n, nextSlot: 49n }, cancelled: false });
-  const id = liveEvent();
+  const id = liveEvent(EARLY);
   up(id);
   const seen = (await claimStatus(id)).json.data;
   assert.deepEqual([seen.available, seen.resale], [1, { available: 1 }]);
@@ -163,6 +166,47 @@ test("the organiser's own and those put up are two stocks: counted, held and sol
     assert.deepEqual([(await reserve(id, 2, resale)).status, (await reserve(id, 1, resale)).status, (await reserve(id, 1, resale)).status], [409, 200, 409], `resale ${resale}`);
   }
   assert.equal((await claimStatus(id)).json.data.held, 1, "the organiser's own only");
+});
+
+test("the organiser still has tickets: nobody new is shown or given one, and whoever was buying carries on", async () => {
+  let sold = 50n;
+  chain = async () => ({ event: { totalSupply: 50n, nextSlot: sold }, cancelled: false });
+  const id = liveEvent();
+  up(id);
+  up(id);
+  const ask = (key: string) => app.request(`/api/events/${id}/series/${SERIES}/reserve`, {
+    method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": `203.0.113.${++ipSeq % 250}`, "x-client-key": key }, body: JSON.stringify({ quantity: 1, resale: true }),
+  });
+  const mine = (await (await ask("first-buyer")).json()).data;
+  assert.ok(mine.reservationId);
+  sold = 49n;
+  supply.__resetSaleSupplyForTests();
+  supply.__setSaleSupplyReaderForTests(async () => chain());
+  assert.deepEqual([await available(id), (await ask("second-buyer")).status, (await reserve(id, 1, false)).status], [0, 409, 200]);
+  assert.equal((await (await ask("first-buyer")).json()).data.reservationId, mine.reservationId, "theirs already");
+  const event = feeds.get(id)!;
+  assert.equal(returnsHeld(event, event.series[0]!, onChainIdOf(id), contract), 2, "counted for those there are, as before");
+});
+
+test("waves of one ticket: resale of a sold-out one waits for the next, and while that is not known a new buyer is asked to try again", async () => {
+  const both = (id: string) => [
+    { seriesId: SERIES, name: "GA - Early", totalSupply: 50, tierId: "t1", onChainEventId: onChainIdOf(id), payment: { price: "10", currency: "GBP", stripeEnabled: true } },
+    { seriesId: "series-0002", name: "GA - Standard", totalSupply: 50, tierId: "t1", onChainEventId: `0x${id.slice(-2)}${"77".repeat(31)}`, payment: { price: "15", currency: "GBP", stripeEnabled: true } },
+  ];
+  for (const [next, seen, status, code] of [[0n, 1, 200, undefined], [5n, 0, 409, undefined], [null, 0, 503, "SUPPLY_UNKNOWN"]] as const) {
+    const id = liveEvent(), event = feeds.get(id)!;
+    registry.recordOnChainEventId(id, "series-0002", both(id)[1]!.onChainEventId, contract);
+    service.primeEventCache(id, { ...event, series: both(id) } as unknown as EventFeed);
+    supply.__resetSaleSupplyForTests();
+    supply.__setSaleSupplyReaderForTests(async (_c, on) => {
+      if (on === onChainIdOf(id)) return chain();
+      if (next === null) throw new Error("rpc");
+      return { event: { totalSupply: 50n, nextSlot: 50n - next }, cancelled: false };
+    });
+    up(id);
+    const r = await reserve(id);
+    assert.deepEqual([await available(id), r.status, r.json.code], [seen, status, code], `left of the next: ${next}`);
+  }
 });
 
 test("a request that does not say which is for the organiser's own, whatever else it says", async () => {
@@ -220,7 +264,7 @@ test("only a listing an order would be given counts", async () => {
 test("the resale records cannot be read: the organiser's own tickets still sell, and none of the others", async () => {
   chain = async () => ({ event: { totalSupply: 50n, nextSlot: 49n }, cancelled: false });
   for (const d of ["resales", "resale-listings"]) {
-    const id = liveEvent(), another = liveEvent(), file = `${id}.${d === "resales" ? "acct_1." : ""}00000000-0000-4000-8000-00000000000f.json`;
+    const id = liveEvent(EARLY), another = liveEvent(EARLY), file = `${id}.${d === "resales" ? "acct_1." : ""}00000000-0000-4000-8000-00000000000f.json`;
     up(id);
     up(another);
     assert.deepEqual([await available(id), await available(another)], [1, 1]);
@@ -260,12 +304,12 @@ test("the ticket type's own sales have closed: those put up are still on sale, o
 
 test("one coming down is kept for resale buyers who held before, never because of a hold on the organiser's own", async () => {
   chain = async () => ({ event: { totalSupply: 50n, nextSlot: 40n }, cancelled: false });
-  const id = liveEvent(), l = up(id), event = feeds.get(id)!;
+  const id = liveEvent(EARLY), l = up(id), event = feeds.get(id)!;
   const held = () => returnsHeld(event, event.series[0]!, onChainIdOf(id), contract);
   assert.equal((await reserve(id, 1, false)).status, 200);
   assert.ok(listings.setWinding(l.id, "WITHDRAWN", Date.now() + 1000));
   assert.equal(held(), 0);
-  const other = liveEvent(), m = up(other), e2 = feeds.get(other)!;
+  const other = liveEvent(EARLY), m = up(other), e2 = feeds.get(other)!;
   assert.equal((await reserve(other)).status, 200);
   assert.ok(listings.setWinding(m.id, "WITHDRAWN", Date.now() + 1000));
   assert.equal(returnsHeld(e2, e2.series[0]!, onChainIdOf(other), contract), 1);

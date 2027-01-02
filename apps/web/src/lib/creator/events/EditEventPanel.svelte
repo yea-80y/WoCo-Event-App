@@ -12,7 +12,7 @@
   import TicketNumbersPanel from "./TicketNumbersPanel.svelte";
   import ChangeSavingStatus from "./ChangeSavingStatus.svelte";
   import ResaleSettings from "./ResaleSettings.svelte";
-  import { sameResale, switchOffText } from "./resale-settings.js";
+  import { sameResale, switchOffText, waitingText } from "./resale-settings.js";
   import { toLocalInput } from "./date.js";
   import type { ChangePhase, Ledger2Change, Ledger2EventView } from "../../ledger2/organiser-changes.js";
 
@@ -301,7 +301,8 @@
   {#if resaleState?.stopped === false}
     <div>
       <ResaleSettings bind:resale {startDate} {endDate} />
-      {#if switchingOff}<p class="resale-note" role="status">{switchOffText(resaleState)}</p>{/if}
+      {#if switchingOff}<p class="resale-note" role="status">{switchOffText(resaleState)}</p>
+      {:else if resale && !resale.beforeSoldOut && waitingText(resaleState.waitsFor)}<p class="resale-note">{waitingText(resaleState.waitsFor)}</p>{/if}
     </div>
   {:else if resaleState !== undefined}
     <p class="resale-note">

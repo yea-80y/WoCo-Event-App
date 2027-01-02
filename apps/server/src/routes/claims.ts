@@ -8,6 +8,7 @@ import { readSaleSupply } from "../lib/chain/sale-supply.js";
 import { registrationContractFor } from "../lib/event/onchain-registry.js";
 import { heldFor } from "../lib/event/reservation-store.js";
 import { checkSeriesSaleWindow } from "../lib/event/series-window.js";
+import { openToNewBuyers } from "../lib/resale/opening.js";
 import { resaleRefusal, returnsInStock } from "../lib/resale/stock.js";
 import { eventKeys } from "../lib/keyring/event-keys.js";
 import { organiserNoticeRead } from "../lib/legal/notice-gate.js";
@@ -83,8 +84,9 @@ claims.get("/:eventId/series/:seriesId/claim-status", async (c) => {
     const claimed = found ? found.sold : 0;
     const physicalAvailable = Math.max(0, totalSupply - claimed);
     // Tickets put up for resale are sold on their own line; `claimed` still counts them as sold.
-    const resale = found && !found.cancelled && contract && !resaleRefusal(series, checkSeriesSaleWindow(series))
+    const up = found && !found.cancelled && contract && !resaleRefusal(series, checkSeriesSaleWindow(series))
       ? returnsInStock(event, series, series.onChainEventId, contract) : 0;
+    const resale = up > 0 && (await openToNewBuyers(eventId, seriesId, Infinity)) ? up : 0;
     const held = heldFor(eventId, seriesId, "own");
     // #644: a cancelled event reads as nothing available, so every buy button
     // already published — including bundles baked into organiser sites before

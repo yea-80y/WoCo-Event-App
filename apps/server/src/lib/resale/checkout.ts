@@ -17,6 +17,8 @@ const SETTLED_MS = 10 * 60_000;
 export const CHECK_MS = 2_000;
 
 export interface CheckoutDeps {
+  /** For a buyer whose hold no longer counts as one (opening.ts). Null = not known. */
+  openToNewBuyers(eventId: string, seriesId: string): Promise<boolean | null>;
   /** Null = the records cannot be read. */
   returnsFor(w: Wanted): ResaleListing[] | null;
   sellable(l: ResaleListing, held: boolean): Promise<Resellable | Refusal>;
@@ -40,7 +42,7 @@ export interface CheckoutAsk {
 
 export type CheckoutPlan =
   | { kind: "ok" }
-  /** `over`: one is left, but resale of it has ended and this buyer's hold is too old to begin another page. */
+  /** `over`: one is left, but resale of it is not open to anybody new and this buyer's hold is too old to begin another page. */
   | { kind: "sold-out"; over?: true }
   /** Some could not be checked: nothing says they are gone. */
   | { kind: "unknown" };
@@ -50,8 +52,10 @@ type Found = "good" | "no" | "unread";
 export async function planCheckout(a: CheckoutAsk, deps: CheckoutDeps): Promise<CheckoutPlan> {
   const { wanted, heldAt } = a;
   if (!wanted) return { kind: "sold-out" };
+  const open = heldAt !== null || !wanted.newBuyers || (await deps.openToNewBuyers(wanted.eventId, wanted.seriesId));
+  if (open === null) return { kind: "unknown" };
   const read = deps.returnsFor(wanted), all = read ?? [];
-  const listed = heldAt === null ? forNewBuyers(wanted, all) : all.filter((l) => heldBeforeWinding(l, heldAt));
+  const listed = heldAt === null ? forNewBuyers({ newBuyers: wanted.newBuyers && open }, all) : all.filter((l) => heldBeforeWinding(l, heldAt));
 
   // Those who came first need theirs too. What only they may have serves them first, the one fewest may have before the others (stock.ts).
   const most = a.quantity + a.heldBefore;

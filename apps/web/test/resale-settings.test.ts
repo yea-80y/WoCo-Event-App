@@ -3,7 +3,7 @@ import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { FEATURES, readResaleSetting, resaleStopsAt, RESALE_NEW_EVENT } from "@woco/shared";
-import { buyingText, resaleFact, resaleOffered, sameResale, stopChoices, stopLabel, stopText, switchOffText } from "../src/lib/creator/events/resale-settings.js";
+import { buyingText, resaleFact, resaleOffered, sameResale, stopChoices, stopLabel, stopText, switchOffText, waitingText } from "../src/lib/creator/events/resale-settings.js";
 import { blankEventForm } from "../src/lib/creator/events/prepared-event.js";
 
 const flag = (on: boolean) => { (FEATURES as Record<string, boolean>).resaleAllowed = on; };
@@ -81,6 +81,14 @@ test("a new event starts with the one default, a draft keeps what was chosen, an
 });
 
 const src = (n: string) => readFileSync(new URL(`../src/lib/creator/${n}.svelte`, import.meta.url), "utf8");
+
+test("an organiser sees which of their own tickets resale is waiting for", () => {
+  assert.deepEqual([waitingText(null), waitingText([])], ["", ""], "not known, or nothing");
+  const named = (...names: string[]) => /^Waiting for your own tickets to sell: (.*?)\. People can put theirs up now, but nobody can buy one until/.exec(waitingText(names))?.[1];
+  assert.deepEqual([named("GA"), named("GA", "VIP"), named("A", "B", "C"), named("A", "B", "C", "D", "E")], ["GA", "GA and VIP", "A, B and C", "A, B, C and 2 more"]);
+  const panel = src("events/EditEventPanel");
+  assert.match(panel, /\{#if switchingOff\}[^\n]*\n\s*\{:else if resale && !resale\.beforeSoldOut && waitingText\(resaleState\.waitsFor\)\}/, "not once they choose to start before, or switch it off");
+});
 
 test("publish and save send what is on the screen", () => {
   assert.match(src("events/ResaleSettings"), /\{resale\?\.beforeSoldOut \? "Someone" : "Once a ticket type has sold out or its sales have closed, someone"\}/, "the words follow the switch below them");
