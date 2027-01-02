@@ -34,11 +34,12 @@ export function addressesIn(text: string): string[] {
       while (end > at && ENDS.includes(word[end - 1]!)) end--;
       return word.slice(at, end);
     };
-    let whole = word.indexOf("://");
-    while (whole > 0 && /[a-z0-9+.-]/i.test(word[whole - 1]!)) whole--;
     // One may stand before the https:// of another, in the same word.
+    const slashes = word.indexOf("://");
+    const pieces = (slashes < 0 ? word : word.slice(0, slashes)).split(NOT_ADDRESS);
+    const whole = slashes < 0 ? -1 : slashes - pieces.pop()!.length;
     let at = 0;
-    for (const piece of (whole < 0 ? word : word.slice(0, whole)).split(NOT_ADDRESS)) {
+    for (const piece of pieces) {
       at = word.indexOf(piece, at);
       for (const run of piece.split(/\.{2,}/)) {
         const bare = run.replace(/^[._%+-]/, "").replace(/[._%+-]$/, "");

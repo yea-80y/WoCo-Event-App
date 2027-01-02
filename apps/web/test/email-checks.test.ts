@@ -32,6 +32,8 @@ test("every web and email address is found, with or without https://, in any scr
   }
   assert.deepEqual(addressesIn("https://good.example,evil.example"), ["https://good.example,evil.example"], "one after another: shown as it stands");
   assert.deepEqual(addressesIn("://x"), ["://x"]);
+  // No letter of a host is ever left off the front, whatever its script.
+  for (const host of ["\u00e9woco.example://", "evil\u0440.com://x", "\u{10428}woco.example://x", "b\u00fccher.example@x.example://y"]) assert.deepEqual(addressesIn(`Go: ${host}`), [host]);
   assert.deepEqual(addressesIn("Doors 7.30pm, £12.50 each, e.g. early, 2.5m, v1.2, 7 p.m. sharp. Bring ID... See you at No.5"), []);
 });
 
