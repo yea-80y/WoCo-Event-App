@@ -13,7 +13,7 @@ export function leftOvers(text: string): string[] {
 }
 
 /** What a host or an email address is made of, in any script: a lookalike must show. */
-const NOT_ADDRESS = /[^\p{L}\p{M}\p{N}_.@+%-]+/u;
+const NOT_ADDRESS = /[^\p{L}\p{M}\p{N}\u200c\u200d_.@+%-]+/u;
 /** What follows a dot in a web address starts so; "7.30pm" and "e.g." do not. */
 const AFTER_DOT = /^(?:\p{L}[\p{L}\p{M}]|xn--)/iu;
 const ENDS = ".,;:!?'\u2019\u201d\u2026*";
@@ -54,6 +54,18 @@ export function addressesIn(text: string): string[] {
   return [...new Set(found)];
 }
 
+/** Where `https://venue.example@other.example/` goes: a browser passes over all that stands before the @. */
+function behindAt(address: string): string | null {
+  const bare = !address.includes("://");
+  if (bare && !/@.*[/?#]/.test(address)) return null;
+  try {
+    const u = new URL(bare ? `https://${address}` : address);
+    return u.username || u.password ? u.host : null;
+  } catch {
+    return null;
+  }
+}
+
 const plain = (s: string) => s.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
 const isOver = (e: EventDirectoryEntry, now: number) => Date.parse(e.endDate ?? e.startDate) < now;
 
@@ -79,6 +91,10 @@ export function beforeSending(f: EmailFacts, now = Date.now()): string[] {
   const out: string[] = [];
   const left = leftOvers(`${f.from}\n${f.subject}\n${f.body}`);
   if (left.length > 0) out.push(`Everyone would get this as it stands: ${left.slice(0, 5).map(named).join(", ")}${left.length > 5 ? " and more" : ""}.`);
+  for (const a of addressesIn(`${f.from}\n${f.subject}\n${f.body}`)) {
+    const host = behindAt(a);
+    if (host) out.push(`${named(a)} goes to ${host}, not to the name before the @.`);
+  }
   if (f.wanted && !f.event) out.push(`It was written about ${named(f.wanted)}, but no event is attached, so there is no Get tickets button.`);
   if (f.event?.cancelledAt) out.push(`${named(f.event.title)} is cancelled.`);
   else if (f.event && isOver(f.event, now)) out.push(`${named(f.event.title)} is over.`);

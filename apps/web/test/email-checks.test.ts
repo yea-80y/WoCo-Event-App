@@ -32,6 +32,7 @@ test("every web and email address is found, with or without https://, in any scr
   }
   assert.deepEqual(addressesIn("https://good.example,evil.example"), ["https://good.example,evil.example"], "one after another: shown as it stands");
   assert.deepEqual(addressesIn("://x"), ["://x"]);
+  for (const host of ["pay\u200cpal.example", "paypal\u200d.example"]) assert.deepEqual(addressesIn(`Go to ${host}`), [host], "a joiner nobody can see does not hide it");
   // No letter of a host is ever left off the front, whatever its script.
   for (const host of ["\u00e9woco.example://", "evil\u0440.com://x", "\u{10428}woco.example://x", "b\u00fccher.example@x.example://y"]) assert.deepEqual(addressesIn(`Go: ${host}`), [host]);
   assert.deepEqual(addressesIn("Doors 7.30pm, £12.50 each, e.g. early, 2.5m, v1.2, 7 p.m. sharp. Bring ID... See you at No.5"), []);
@@ -61,6 +62,10 @@ test("what stands out is said in words, and an ordinary email says nothing", () 
   assert.deepEqual(beforeSending({ ...facts, event: ev("1", "Mill Night", "2027-02-01T20:00:00Z"), wanted: "Mill Night" }, NOW), []);
   assert.match(beforeSending({ ...facts, from: "[Your venue]" }, NOW)[0]!, /\[Your venue\]/);
   assert.deepEqual(beforeSending({ ...facts, subject: "Hi [Name]" }, NOW), [`Everyone would get this as it stands: "[Name]".`]);
+  const goes = (body: string) => beforeSending({ ...facts, body }, NOW);
+  assert.deepEqual(goes("See https://mill.example@evil.example/tickets"), [`"https://mill.example@evil.example/tickets" goes to evil.example, not to the name before the @.`]);
+  for (const other of ["mill.example@evil.example/a", "https://mill.example:x@evil.example", "https://mill.example%2F@evil.example?x"]) assert.match(goes(`See ${other} now`).join(), / goes to evil\.example, not/, other);
+  for (const fine of ["hi@mill.example", "https://mill.example/@us", "https://mill.example/?to=hi@mill.example", "https://mill.example\\@evil.example", "https://[x@y"]) assert.deepEqual(goes(`See ${fine} now`), [], fine);
   assert.match(beforeSending({ ...facts, wanted: "Mill Night" }, NOW)[0]!, /written about "Mill Night", but no event is attached/);
   assert.deepEqual(beforeSending({ ...facts, event: ev("1", "Mill Night", "2026-12-01T20:00:00Z") }, NOW), [`"Mill Night" is over.`]);
   assert.deepEqual(beforeSending({ ...facts, event: ev("1", "Mill Night", "2027-02-01T20:00:00Z", { cancelledAt: "x" }) }, NOW), [`"Mill Night" is cancelled.`]);

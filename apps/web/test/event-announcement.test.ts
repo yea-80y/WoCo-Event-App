@@ -65,6 +65,14 @@ test("nor can a plain message, or the name it is from: a link's words may be a s
   assert.doesNotMatch(html, /<(?:img|svg|a)\b/);
 });
 
+test("a long address breaks across lines: in a phone's preview it pushed the ends of every line out of sight", () => {
+  const long = "https://venue.example/tables-and-much-more";
+  for (const html of [buildEventAnnouncementHtml({ ...INPUT, message: long }), buildPlainMessageHtml("Brand", long)]) {
+    assert.match(html, /<p style="[^"]*overflow-wrap:anywhere;word-break:break-word">https:\/\/venue\.example/);
+  }
+  assert.match(buildEventAnnouncementHtml(INPUT), /<p style="[^"]*overflow-wrap:anywhere;word-break:break-word;">Or open/);
+});
+
 test("a hostile event title cannot break the layout", () => {
   const html = buildEventAnnouncementHtml({
     ...INPUT,
