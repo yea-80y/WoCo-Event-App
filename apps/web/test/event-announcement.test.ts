@@ -60,6 +60,11 @@ test("organiser prose cannot inject markup", () => {
   assert.ok(html.includes("&lt;script&gt;"));
 });
 
+test("nor can a plain message, or the name it is from: a link's words may be a stranger's", () => {
+  const html = buildPlainMessageHtml(`"><img src=x onerror=alert(1)>`, `Hi <svg onload=alert(1)>\n\n<a href="javascript:x">y</a>`);
+  assert.doesNotMatch(html, /<(?:img|svg|a)\b/);
+});
+
 test("a hostile event title cannot break the layout", () => {
   const html = buildEventAnnouncementHtml({
     ...INPUT,

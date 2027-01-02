@@ -253,7 +253,7 @@ test("the key that opens a website sent for help travels from our link to the re
 });
 
 test("both paste boxes read a link through the shared reader and follow it as an address", () => {
-  for (const f of ["src/lib/creator/builder/SiteLinkBox.svelte", "src/lib/creator/events/ImportUrlPanel.svelte"]) {
+  for (const f of ["src/lib/creator/AiLinkBox.svelte", "src/lib/creator/events/ImportUrlPanel.svelte"]) {
     assert.match(code(f), /const link = preparedLinkIn\(text\);[\s\S]{0,420}navigate\(link\.to\);/, f);
     assert.match(code(f), /link\.broken/, `${f} says why a broken one is not opened`);
   }

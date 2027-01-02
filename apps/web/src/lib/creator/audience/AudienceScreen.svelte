@@ -21,7 +21,10 @@
   import SendingDomainPanel from "./SendingDomainPanel.svelte";
   import { FEATURES } from "@woco/shared";
   import StripeVerifyGate from "../events/StripeVerifyGate.svelte";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
+  import { readEmailLink } from "@woco/shared/marketing/email-link";
+  import EmailAsWritten from "./EmailAsWritten.svelte";
+  import { keepFromLink } from "./email-drafts.js";
   import { listKeysOf } from "./list-keys.js";
   import { buildContactsCsv, contactsCsvFilename } from "./csv-export.js";
   import { downloadCsv } from "../../utils/csv.js";
@@ -79,12 +82,23 @@
    *  is where you find out what a WoCo email looks like, and being sent there
    *  with nothing to look at was the worse answer (#135). */
   const announceEventId = $derived(router.params.announce);
+  /** An email written in a link, and why one could not be read. */
+  const reading = $derived(router.params.link ? readEmailLink(router.params.link) : null);
+  const prepared = $derived(reading && "email" in reading ? reading.email : null);
   $effect(() => {
-    if (announceEventId) panel = "compose";
+    if (announceEventId || prepared) panel = "compose";
+  });
+  $effect(() => {
+    const owner = auth.parent;
+    const email = prepared;
+    if (owner && email) untrack(() => keepFromLink(owner, email));
   });
   let consentFilter = $state<ContactConsentState | null>(null);
   /** Abuse gate (#59): sending requires a Stripe-verified organiser. */
   let stripeVerified = $state<boolean | null>(null);
+  const composing = $derived(
+    auth.isConnected && !loading && !loadError && !listLocked && !listMissing && panel === "compose" && stripeVerified === true,
+  );
 
   /**
    * The organiser's X-Wing keys (#642), derived from the identity seed, plus the
@@ -372,6 +386,12 @@
     </div>
   </header>
 
+  {#if reading && "refused" in reading}
+    <p class="list-notice" role="alert">{reading.refused}</p>
+  {:else if prepared && panel === "compose" && !composing}
+    <EmailAsWritten email={prepared} signedIn={auth.isConnected} />
+  {/if}
+
   {#if !auth.isConnected}
     <div class="empty">
       <p>Sign in to manage your audience.</p>
@@ -533,7 +553,9 @@
         sub="Marketing email sends on WoCo's shared reputation, so broadcasting needs a connected, verified Stripe account — it's free and verifies who you are. Adding contacts to your list needs the same verification; removing them never does."
       />
       {#if stripeVerified}
-        <MarketingComposer {contacts} {suppressedEmails} {provenEmails} {softOptInEmails} initialEventId={announceEventId} />
+        {#key `${router.params.link ?? ""}|${announceEventId ?? ""}|${auth.parent ?? ""}`}
+          <MarketingComposer {contacts} {suppressedEmails} {provenEmails} {softOptInEmails} initialEventId={announceEventId} {prepared} />
+        {/key}
       {/if}
     {/if}
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount, untrack } from "svelte";
   import type { MarketingContact, EventDirectoryEntry } from "@woco/shared";
   import { MAILABLE_EMAIL_RE, planSchedule, rungLimits } from "@woco/shared";
   import { sendMarketingTest } from "../../api/marketing.js";
@@ -13,7 +14,12 @@
     type PacingInfo,
   } from "../../api/broadcasts.js";
   import BroadcastProgress from "./BroadcastProgress.svelte";
-  import { getEventsByCreator } from "../../api/events.js";
+  import type { PreparedEmail } from "@woco/shared/marketing/email-link";
+  import AiLinkBox from "../AiLinkBox.svelte";
+  import EmailDraftList from "./EmailDraftList.svelte";
+  import { addressesIn, beforeSending, dayOf, ownEventNamed } from "./email-checks.js";
+  import { blankEmail, dropEmail, emailSent, emailToOpen, isWritten, listEmails, markEmailSent, readEmail, saveEmail, type EmailDraft } from "./email-drafts.js";
+  import { getEventsByCreatorResult } from "../../api/events.js";
   import { eventNameUrl, liveEventNameDeps } from "../../sub-ens/event-name-link.js";
   import { auth } from "../../auth/auth-store.svelte.js";
   import { firstImageUrl } from "../../components/site/image-fallback.js";
@@ -35,15 +41,26 @@
     /** Preselects the event picker once events load — the post-publish
      *  "Announce to your audience" deep-link (?announce=eventId). */
     initialEventId?: string;
+    /** An email written in a link: opened filled in, sent only by the organiser. */
+    prepared?: PreparedEmail | null;
   }
 
-  let { contacts, suppressedEmails, provenEmails = new Set(), softOptInEmails = new Set(), initialEventId }: Props = $props();
+  let { contacts, suppressedEmails, provenEmails = new Set(), softOptInEmails = new Set(), initialEventId, prepared = null }: Props = $props();
 
-  let fromName = $state("");
-  let subject = $state("");
-  let body = $state("");
+  // The screen makes a new composer for another account or another link, so these hold for its whole life.
+  const owner = untrack(() => auth.parent ?? "");
+  const first = untrack(() => emailToOpen(owner, prepared, initialEventId));
+  let draftId = $state(first.id);
+  let fromName = $state(first.from);
+  let subject = $state(first.subject);
+  let body = $state(first.body);
+  let byLink = $state(first.link);
+  let wanted = $state(first.wanted);
+  let unread = $state(first.unread);
+  /** This link's email went out already: said before it can go out again. */
+  let sentBefore = $state(first.link ? emailSent(owner, first.id) : null);
   let sending = $state(false);
-  let showPreview = $state(false);
+  let showPreview = $state(first.link);
   let job = $state<BroadcastJobStatus | null>(null);
   /** Contacts handed over so far, while a large list uploads. */
   let uploaded = $state(0);
@@ -52,8 +69,10 @@
   /** Attaching an event is what turns a message into an on-sale announcement —
    *  the shape almost every broadcast takes. Optional: a plain note still works. */
   let events = $state<EventDirectoryEntry[]>([]);
-  let selectedEventId = $state("");
+  let selectedEventId = $state(first.eventId);
   let eventsLoaded = $state(false);
+  /** "failed" is not "has none": the email must not quietly lose its event. */
+  let eventsRead = $state<"no" | "yes" | "failed">("no");
 
   const selectedEvent = $derived(events.find((e) => e.eventId === selectedEventId) ?? null);
 
@@ -72,22 +91,83 @@
   });
 
   $effect(() => {
-    const owner = auth.parent;
     if (!owner || eventsLoaded) return;
     eventsLoaded = true;
-    void getEventsByCreator(owner)
-      .then((list) => {
+    void getEventsByCreatorResult(owner)
+      .then((res) => {
+        if (!res.ok) throw new Error(res.error);
         // Newest first — an on-sale announcement is nearly always the latest.
-        events = [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-        if (initialEventId && events.some((e) => e.eventId === initialEventId)) {
-          selectedEventId = initialEventId;
-        }
+        events = [...(res.data ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        eventsRead = "yes";
+        attachEvent();
       })
       .catch(() => {
         // Non-fatal: the composer still sends a plain message without a picker.
         events = [];
+        eventsRead = "failed";
       });
   });
+
+  /** Of a kept or linked email: its event if it is still one of theirs, else the one the link names. */
+  function attachEvent(): void {
+    if (eventsRead !== "yes") return;
+    if (selectedEventId && !events.some((e) => e.eventId === selectedEventId)) selectedEventId = "";
+    if (!selectedEventId && wanted) selectedEventId = ownEventNamed(events, wanted)?.eventId ?? "";
+  }
+
+  // ── Kept until sent ───────────────────────────────────────────────────────
+  const draft = $derived<EmailDraft>({
+    v: 1, id: draftId, updatedAt: 0, from: fromName, subject, body, eventId: selectedEventId, link: byLink, wanted, unread,
+  });
+  let draftUnsaved = $state(false);
+  let draftsVersion = $state(0);
+  const others = $derived.by(() => {
+    void draftsVersion;
+    return listEmails(owner).filter((d) => d.id !== draftId && isWritten(d));
+  });
+  $effect(() => {
+    const now = draft;
+    if (!owner || sentBefore) return;
+    if (!isWritten(now)) return dropEmail(owner, now.id);
+    const kept = readEmail(owner, now.id);
+    if (kept && JSON.stringify({ ...kept, updatedAt: 0 }) === JSON.stringify(now)) return;
+    draftUnsaved = !saveEmail(owner, { ...now, updatedAt: Date.now() });
+  });
+
+  function show(d: EmailDraft): void {
+    draftId = d.id;
+    fromName = d.from;
+    subject = d.subject;
+    body = d.body;
+    selectedEventId = d.eventId;
+    byLink = d.link;
+    wanted = d.wanted;
+    unread = d.unread;
+    sentBefore = d.link ? emailSent(owner, d.id) : null;
+    showPreview = d.link;
+    agreedTo = "";
+    clearFeedback();
+    testNote = null;
+    attachEvent();
+  }
+
+  let section = $state<HTMLElement>();
+  // The contacts stand above it, and on a phone fill the screen.
+  onMount(() => { if (prepared || initialEventId) section?.scrollIntoView({ block: "start" }); });
+
+  // ── Before it goes to everyone ────────────────────────────────────────────
+  /** What went out lately, from the server: another device may have sent it. */
+  let sentLately = $state<{ subject: string; at: string }[]>([]);
+  const warnings = $derived([
+    ...beforeSending({ from: fromName, subject, body, event: selectedEvent, wanted: eventsRead === "yes" ? wanted : "", sentLately }),
+    ...(eventsRead !== "yes" && (selectedEventId || wanted) ? [eventsRead === "failed"
+      ? "Your events could not be loaded, so the event is not in this email. Reload the page to add it."
+      : "Your events are still loading, so the event is not in this email yet."] : []),
+  ]);
+  const addresses = $derived(addressesIn(`${fromName}\n${subject}\n${body}`));
+  /** The very addresses the organiser said are right: any change asks again. */
+  let agreedTo = $state("");
+  const agreed = $derived(!byLink || addresses.length === 0 || agreedTo === addresses.join(" "));
 
   /** The email as it goes out: only once the event's own name has been looked for. */
   async function htmlToSend(): Promise<string> {
@@ -207,6 +287,7 @@
     // a paced send runs for hours, and a died one needs its resume button.
     void listBroadcastJobs()
       .then((list) => {
+        sentLately = [...sentLately, ...list.filter((j) => j.kind === "marketing" && (j.sent > 0 || !isBroadcastFinished(j))).map((j) => ({ subject: j.subject, at: j.createdAt }))];
         if (job) return;
         const latest = list.find((j) => j.kind === "marketing");
         if (!latest || latest.jobId === dismissed()) return;
@@ -321,15 +402,30 @@
       if (!body.trim()) { error = "Message body is required."; return; }
     }
     if (recipients.length === 0) { error = "No reachable contacts to send to."; return; }
+    const going = JSON.stringify(draft);
+    if (!resumeOf) {
+      if (!agreed) { error = "Check the addresses in this email first."; return; }
+      // Asked again here: another tab may have sent it since.
+      sentBefore = byLink ? emailSent(owner, draftId) : null;
+      if (sentBefore) return;
+    }
     try {
       await auth.ensureOrganiserUnlock();
     } catch (e) {
       error = e instanceof Error ? e.message : "Couldn't confirm it's you.";
       return;
     }
+    const htmlBody = resumeOf ? "" : await htmlToSend();
+    // A second press waited here too, and what was checked above is what goes out.
+    if (sending) return;
+    if (!resumeOf && JSON.stringify(draft) !== going) {
+      error = "The email changed just now. Check it, then press Send again.";
+      return;
+    }
 
     const verb = resumeOf ? "Send again to the contacts who missed it" : `Send "${subject.trim()}"`;
-    if (!confirm(`${verb} — ${recipients.length.toLocaleString()} contact${recipients.length === 1 ? "" : "s"}?`)) {
+    const notes = resumeOf || warnings.length === 0 ? "" : `\n\n${warnings.join("\n")}`;
+    if (!confirm(`${verb} — ${recipients.length.toLocaleString()} contact${recipients.length === 1 ? "" : "s"}?${notes}`)) {
       return;
     }
 
@@ -345,13 +441,17 @@
         onUpload: (n) => { uploaded = n; },
         ...(resumeOf
           ? { resumeOf }
-          : { fromName: fromName.trim(), subject: subject.trim(), htmlBody: await htmlToSend() }),
+          : { fromName: fromName.trim(), subject: subject.trim(), htmlBody }),
       });
       // Clear the draft as soon as it is safely queued: leaving it in the box
-      // invites a second send of the same message.
-      subject = "";
-      body = "";
-      showPreview = false;
+      // invites a second send of the same message. A resume sends the one the server
+      // holds, so what is in the box is another email and stays.
+      if (!resumeOf) {
+        sentLately = [{ subject, at: new Date().toISOString() }, ...sentLately];
+        if (byLink) markEmailSent(owner, draftId, { at: Date.now(), count: recipients.length });
+        dropEmail(owner, draftId);
+        show({ ...blankEmail(crypto.randomUUID()), from: fromName });
+      }
       void pollBroadcast(job.jobId, (update) => { job = update; }).catch(() => {
         // A dropped poll says nothing about the send. Leave the last known
         // state on screen rather than claiming a failure that did not happen.
@@ -364,7 +464,7 @@
   }
 </script>
 
-<section class="composer" aria-label="Compose broadcast">
+<section class="composer" aria-label="Compose broadcast" bind:this={section}>
   {#if pacing?.notice}
     <p class="pace-notice" class:stopped={pacing.state === "stopped"} role="status">{pacing.notice}</p>
   {/if}
@@ -404,6 +504,29 @@
     <p class="blocked">{blockedReason}</p>
   {/if}
 
+  <!-- Not while one is going out: what is in the box is what gets marked as sent. -->
+  {#if others.length > 0 && !sending}
+    <EmailDraftList drafts={others} onopen={show} ondelete={(d) => { dropEmail(owner, d.id); draftsVersion++; }} />
+  {/if}
+
+  {#if sentBefore}
+    <div class="sent-before" role="status">
+      <p><strong>You have sent this email.</strong> That was on {dayOf(sentBefore.at)}, to {sentBefore.count.toLocaleString()} {sentBefore.count === 1 ? "contact" : "contacts"}.</p>
+      <div class="actions">
+        <button class="btn-ghost" onclick={() => show({ ...draft, id: crypto.randomUUID() })}>Write another from it</button>
+        <button class="btn-ghost" onclick={() => show(blankEmail(crypto.randomUUID()))}>Start a new one</button>
+      </div>
+    </div>
+  {:else}
+  {#if byLink}
+    <div class="from-link">
+      <p><strong>This email came in a link. Nothing has been sent.</strong> Read it, change what you like, and send yourself a test first.</p>
+      {#if unread.length > 0}<ul>{#each unread as u (u)}<li>{u}</li>{/each}</ul>{/if}
+    </div>
+  {:else if !isWritten(draft)}
+    <AiLinkBox about="email" />
+  {/if}
+
   <label class="field">
     <span>From</span>
     <input type="text" bind:value={fromName} maxlength="100" placeholder="Your brand or venue name" />
@@ -417,7 +540,7 @@
   {#if events.length > 0}
     <label class="field">
       <span>Announce an event</span>
-      <select bind:value={selectedEventId}>
+      <select bind:value={selectedEventId} onchange={() => { wanted = ""; }}>
         <option value="">No event — just a message</option>
         {#each events as ev (ev.eventId)}
           <option value={ev.eventId}>{ev.title}</option>
@@ -430,6 +553,15 @@
         your event page. Write the words below — no need to repeat the details.
       </p>
     {/if}
+  {/if}
+
+  {#if wanted && !selectedEvent && eventsRead === "yes"}
+    <p class="attached">
+      This email is about <strong>{wanted}</strong>.
+      {events.length > 0
+        ? "None of your events still to come has just that name: pick the right one above, or send it as just a message."
+        : "You have no events on WoCo yet. Publish it first, and this email will be here to send."}
+    </p>
   {/if}
 
   <label class="field">
@@ -445,7 +577,7 @@
 
   {#if showPreview}
     <div class="preview">
-      <!-- eslint-disable-next-line svelte/no-at-html-tags -- organiser's own content, escaped by event-announcement.ts -->
+      <!-- eslint-disable-next-line svelte/no-at-html-tags -- a link's words may be a stranger's: event-announcement.ts escapes them all -->
       {@html buildHtml()}
       <p class="preview-note">
         The unsubscribe link and postal address are added by the server on send, so
@@ -470,6 +602,8 @@
     </button>
   </div>
   {#if testNote}<p class="test-note">{testNote}</p>{/if}
+  {#if draftUnsaved}<p class="before" role="alert">This browser would not keep what you wrote. Send it, or copy it somewhere, before you leave this page.</p>{/if}
+  {/if}
 
   {#if job}
     <BroadcastProgress
@@ -511,13 +645,26 @@
   </div>
   {#if error}<p class="err">{error}</p>{/if}
 
+  {#if !sentBefore}
+  {#if isWritten(draft) && (warnings.length > 0 || (byLink && addresses.length > 0))}
+    <div class="before" role="group" aria-label="Before you send">
+      <strong>Before you send</strong>
+      {#if warnings.length > 0}<ul>{#each warnings as w (w)}<li>{w}</li>{/each}</ul>{/if}
+      {#if byLink && addresses.length > 0}
+        <p>It sends people to {addresses.length === 1 ? "this address" : "these addresses"}:</p>
+        <ul class="addresses">{#each addresses as a (a)}<li>{a}</li>{/each}</ul>
+        <label><input type="checkbox" checked={agreed} onchange={(e) => { agreedTo = e.currentTarget.checked ? addresses.join(" ") : ""; }} /> {addresses.length === 1 ? "It is" : "They are"} right</label>
+      {/if}
+    </div>
+  {/if}
+
   <div class="actions">
     <button class="btn-ghost" onclick={() => (showPreview = !showPreview)}>
       {showPreview ? "Hide preview" : "Preview"}
     </button>
     <button
       class="btn-primary"
-      disabled={sending || recipients.length === 0 || !subject.trim() || !body.trim() || !fromName.trim()}
+      disabled={sending || recipients.length === 0 || !subject.trim() || !body.trim() || !fromName.trim() || !agreed}
       onclick={() => void handleSend()}
     >
       {sending
@@ -527,6 +674,7 @@
         : "Send broadcast"}
     </button>
   </div>
+  {/if}
 </section>
 
 <style>
@@ -539,6 +687,18 @@
     flex-direction: column;
     gap: 0.875rem;
   }
+
+  .from-link, .sent-before, .before {
+    display: flex; flex-direction: column; gap: 0.5rem; margin: 0; padding: 0.75rem 1rem;
+    font-size: 0.8125rem; line-height: 1.5; color: var(--text-secondary);
+    border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-elevated);
+  }
+  .before { border-color: var(--warning); }
+  :is(.from-link, .sent-before, .before) :is(p, ul) { margin: 0; }
+  :is(.from-link, .before) ul { padding-left: 1.125rem; }
+  :is(.from-link, .sent-before, .before) strong { color: var(--text); }
+  .addresses { overflow-wrap: anywhere; color: var(--text); }
+  .before label { display: flex; align-items: center; gap: 0.5rem; color: var(--text); }
 
   .reach {
     font-size: 0.8125rem;
@@ -651,6 +811,7 @@
 
   .test-row input {
     flex: 1;
+    min-width: 0;
     background: var(--bg-input);
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
@@ -714,7 +875,7 @@
     overflow-wrap: anywhere;
   }
 
-  .actions { display: flex; gap: 0.5rem; justify-content: flex-end; }
+  .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: flex-end; }
 
   .btn-primary {
     background: var(--accent);

@@ -34,6 +34,7 @@
  *     /creator/events/:id               dashboard
  *     /creator/events/:id/embed         embed-setup
  *     /creator/sites        (and /build)  build (/creator/sites/new?…= opens a design written in a link, /creator/sites/sent/… one somebody sent)
+ *     /creator/audience                 audience (?announce=:id after publishing; /creator/audience/email?…= opens an email written in a link)
  *     /creator/shops                    my-shops
  *     /creator/shops/:shopId            shop-editor
  *     /creator/shops/:shopId/pos        shop-pos
@@ -150,6 +151,8 @@ function matchRoute(pathWithQuery: string): Match {
     const announce = new URLSearchParams(query).get("announce");
     return { route: "audience", params: announce ? { announce } : {}, surface: "creator" };
   }
+  // With fields, an email written in a link; kept in the address bar like an event's.
+  if (path === "/creator/audience/email") return { route: "audience", params: query.includes("=") ? { link: query } : {}, surface: "creator" };
   if (path === "/creator/profile") return { route: "profile", params: {}, surface: "creator" };
   // Account & security from the organiser side stays on it (owner test 12-07: /account flipped the toggle).
   if (path === "/creator/account") {

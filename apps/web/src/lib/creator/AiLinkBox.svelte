@@ -1,8 +1,11 @@
 <script lang="ts">
-  /** Starting a website from one's own AI: what to tell it, and a place for its link where tapping it does not work. */
+  /** Starting a website or an email from one's own AI: what to tell it, and a place for its link where tapping it does not work. */
   import { preparedLinkIn } from "@woco/shared/ai/prepared-link";
-  import { navigate } from "../../router/router.svelte.js";
-  import AskYourAi from "../AskYourAi.svelte";
+  import { navigate } from "../router/router.svelte.js";
+  import AskYourAi from "./AskYourAi.svelte";
+
+  interface Props { about: "website" | "email" }
+  let { about }: Props = $props();
 
   let pasted = $state("");
   let problem = $state("");
@@ -23,10 +26,10 @@
 </script>
 
 <section aria-labelledby="ai-heading">
-  <h2 id="ai-heading">Have your own AI design it</h2>
-  <AskYourAi about="website" />
+  <h2 id="ai-heading">Have your own AI {about === "email" ? "write" : "design"} it</h2>
+  <AskYourAi {about} />
   <form onsubmit={(e) => { e.preventDefault(); if (pasted.trim()) open(pasted); }}>
-    <input type="text" placeholder="Or paste the link it gave you" aria-label="Website link from your AI" bind:value={pasted} oninput={(e) => { if (!(e instanceof InputEvent && e.inputType === "insertFromPaste")) problem = ""; }} onpaste={onPaste} />
+    <input type="text" placeholder="Or paste the link it gave you" aria-label="{about === "email" ? "Email" : "Website"} link from your AI" bind:value={pasted} oninput={(e) => { if (!(e instanceof InputEvent && e.inputType === "insertFromPaste")) problem = ""; }} onpaste={onPaste} />
     <button type="submit" disabled={!pasted.trim()}>Open</button>
   </form>
   {#if problem}<p class="problem" role="alert">{problem}</p>{/if}

@@ -26,7 +26,7 @@
   import SentOpening from './SentOpening.svelte';
   import TakePlace from './TakePlace.svelte';
   import { asOwnDesign, backOnto, eventIds, eventsAddedSince, inPlaceOf, sentDesignId, siteFromSent } from './site-copies.js';
-  import SiteLinkBox from './SiteLinkBox.svelte';
+  import AiLinkBox from '../AiLinkBox.svelte';
   import { replaceRoute } from '../../router/router.svelte.js';
   import { applySiteEdit, findPart, leaveOut, type SiteEdit } from '../../components/site/layout/site-edit.js';
   import { addSiteLogo, addSitePhoto, photosComing } from './add-photo.js';
@@ -1630,7 +1630,7 @@
       loadingId={openingId}
       error={openError}
     />
-    <div class="from-ai"><SiteLinkBox /></div>
+    <div class="from-ai"><AiLinkBox about="website" /></div>
     <div class="from-ai">
       <div class="aside-row">
         <p>Rather have some help? We'll build it with you, free.</p>
@@ -1833,7 +1833,7 @@
     <!-- Tab content -->
     <div class="tab-content" id="builder-tab">
       {#if tab === 'template'}
-        <div class="from-ai rail"><SiteLinkBox /></div>
+        <div class="from-ai rail"><AiLinkBox about="website" /></div>
         <TemplateTab
           currentTemplateId={site.templateId}
           onselect={resetWithTemplate}
