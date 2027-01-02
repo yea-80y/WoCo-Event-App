@@ -3,6 +3,7 @@
   import { FEATURES } from "@woco/shared";
   import { auth } from "../auth/auth-store.svelte.js";
   import { loginRequest } from "../auth/login-request.svelte.js";
+  import { pageRefresh } from "../creator/pages/page-refresh.svelte.js";
   import { router, navigate } from "../router/router.svelte.js";
   import SessionStatus from "../components/auth/SessionStatus.svelte";
   import WocoWordmark from "../components/brand/WocoWordmark.svelte";
@@ -30,6 +31,10 @@
   );
   const isAudience = $derived(router.route === "audience");
   const isProfile = $derived(router.route === "profile");
+
+  // Loaded the first time there is something to say, and then it stays: it says how it ended too.
+  let pagesNoticed = $state(false);
+  $effect(() => { if (pageRefresh.notice.length > 0) pagesNoticed = true; });
 
   let createOpen = $state(false);
   function create(path: string) {
@@ -101,6 +106,11 @@
   <section class="content">
     <!-- The install offer on the dashboard too (lazy, see InstallSlot). -->
     <InstallSlot />
+    {#if pagesNoticed}
+      {#await import("../creator/pages/PagesNotice.svelte") then { default: PagesNotice }}
+        <PagesNotice />
+      {/await}
+    {/if}
     {#if auth.ready}
       {@render children()}
     {/if}

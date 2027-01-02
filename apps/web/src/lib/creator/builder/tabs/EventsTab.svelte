@@ -6,6 +6,7 @@
   import { loginRequest } from "../../../auth/login-request.svelte.js";
   import { navigate } from "../../../router/router.svelte.js";
   import ImportUrlPanel, { type ImportPreview } from "../../events/ImportUrlPanel.svelte";
+  import PagesLine from "../../pages/PagesLine.svelte";
   import OutsideEvents from "./OutsideEvents.svelte";
   import { onMount } from "svelte";
 
@@ -34,6 +35,8 @@
   // Per-event in-flight + error state for live feed writes (published sites only).
   let pendingIds = $state(new Set<string>());
   let toggleErrors = $state<Record<string, string>>({});
+  /** The event changed last on a published site: its row says how the site gets on. */
+  let lastSaved = $state("");
 
   // Derive which eventIds are currently in the site
   let inSite = $derived(new Set(siteEvents.map((e) => e.eventId)));
@@ -126,10 +129,12 @@
 
     pendingIds = new Set([...pendingIds, eventId]);
     setError(eventId, null);
+    lastSaved = "";
     try {
       await auth.ensureOrganiserUnlock();
       const r = await write();
       if (r.ok && r.data) {
+        lastSaved = eventId;
         // Adopt the authoritative index (carries creatorFeedSigner stamps) only
         // when this is the sole in-flight write — otherwise a concurrent toggle's
         // optimistic change, absent from this older response, would flicker off.
@@ -200,7 +205,7 @@
       <h2 class="tab-title">Site Events</h2>
       <p class="tab-desc">
         Choose which of your events show on this website. Press <span class="star-inline">★</span> on the ones to feature.
-        {#if published}Changes go live on your site within a minute — no need to republish.{/if}
+        {#if published}Changes go live on your site within a minute - no need to publish again.{/if}
       </p>
     </div>
     <div class="count-pill">
@@ -273,6 +278,7 @@
                 {#if past}<span class="past-badge">Past</span>{/if}
               </span>
               {#if err}<span class="row-error">{err}</span>{/if}
+              {#if lastSaved === ev.eventId}<PagesLine said="Saved." />{/if}
             </div>
           </div>
 

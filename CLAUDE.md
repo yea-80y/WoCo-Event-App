@@ -731,7 +731,9 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     event-page name, or a custom domain, may show - the CCIP gateway's WoCo-built rule never signs the holder's
     pointer, and a domain never serves a hash from its bind request (`lib/domains/deploy-record.ts`). Losing it
     fails SAFE: every such name shows the app and every custom domain shows nothing until republished.
-    Unreadable = never overwritten, same, `/api/health` `nameTargets` alarm)
+    Unreadable = never overwritten, same, `/api/health` `nameTargets` alarm. `words` = a mark of what the page's files
+    say of its events, which tells the organiser app what to publish again (`lib/site/pages-behind.ts`): lost, that
+    page waits for a publish by hand. A build from before it drops `words` on its next write)
   domains.json (custom domains; also who last held each disconnected name and the open TXT-proof claims. Losing
     it disconnects every domain AND forgets the holders: a record left pointing here could then be claimed by
     any verified organiser without the proof (`lib/domains/proof.ts`). Restore it before anyone reconnects.

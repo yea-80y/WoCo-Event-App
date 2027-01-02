@@ -317,6 +317,23 @@ export function deployStore(selection: BatchSelection, failover?: { parent?: str
 
 const PARTS_AT_ONCE = 4;
 
+/** Whose parts these are, and where they are meant to go. */
+export interface DeployOf {
+  /** `site:<id>` or `event:<id>`. */
+  page: string;
+  batchId: string;
+  target: BatchSelection["target"];
+}
+
+/**
+ * The parts each page was last published with, by address, and the batch that holds them all. An
+ * event's change leaves most of a website's files as they are, and those are not sent again: a site
+ * with 124 events is some 500 parts, and one event's change a handful. In memory only: after a
+ * restart, or on another batch, the next publish sends everything.
+ */
+const lastParts = new Map<string, { batchId: string; addresses: Set<string> }>();
+const LAST_PARTS_MAX = 100;
+
 /**
  * Store a deploy's objects, root last, so the root never exists before what it points
  * at. Resolves to the bytes stored and where the root landed: only a root on Etherna
@@ -325,16 +342,24 @@ const PARTS_AT_ONCE = 4;
 export async function uploadSiteObjects(
   store: DeployStore,
   collection: SiteCollection,
+  of?: DeployOf,
 ): Promise<{ bytes: number; rootLanded: "etherna" | "woco" }> {
   let bytes = 0;
-  const parts = collection.objects.slice(0, -1);
+  const last = of && lastParts.get(of.page);
+  const have = last?.batchId === of?.batchId ? last?.addresses : undefined;
+  const all = collection.objects.slice(0, -1);
+  const parts = all.filter((o) => !have?.has(o.address));
   const root = collection.objects.at(-1)!;
-  let next = 0;
-  const putNext = async () => {
-    const o = parts[next++]!;
-    await store.put(o.data, o.address);
+  /** One stamped on WoCo in an outage is not on the page's own batch: then nothing is remembered. */
+  let onItsBatch = true;
+  const put = async (o: { data: Uint8Array; address: string }) => {
+    const landed = await store.put(o.data, o.address);
+    if (of && landed !== storeForTarget(of.target)) onItsBatch = false;
     bytes += o.data.length;
+    return landed;
   };
+  let next = 0;
+  const putNext = async () => { await put(parts[next++]!); };
   // The first alone: it is what finds Etherna down, so the rest go straight to WoCo.
   if (parts.length) await putNext();
   // Then a few at a time: one by one, a ten-page site would wait several seconds more.
@@ -345,8 +370,13 @@ export async function uploadSiteObjects(
   // Every upload has ended before a failure is answered, so a retry never runs beside them.
   const refused = (await Promise.allSettled(workers)).find((r) => r.status === "rejected");
   if (refused) throw refused.reason;
-  const rootLanded = await store.put(root.data, root.address);
-  return { bytes: bytes + root.data.length, rootLanded };
+  const rootLanded = await put(root);
+  if (of) {
+    lastParts.delete(of.page); // and back in as the latest
+    if (onItsBatch) lastParts.set(of.page, { batchId: of.batchId, addresses: new Set(all.map((o) => o.address)) });
+    if (lastParts.size > LAST_PARTS_MAX) lastParts.delete(lastParts.keys().next().value!);
+  }
+  return { bytes, rootLanded };
 }
 
 /**

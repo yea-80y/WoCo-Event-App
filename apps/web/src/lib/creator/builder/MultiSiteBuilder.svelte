@@ -8,6 +8,8 @@
   import { logFeedToManifest } from "../../manifest/feed-log.js";
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { publishSite, deploySite, loadSite, getSiteEvents, uploadSiteImage, type DeploySiteResult } from "../../api/sites.js";
+  import { pageRefresh } from "../pages/page-refresh.svelte.js";
+  import { withPublishLock } from "../pages/publish-lock.js";
   import { getMySitesSWR } from "../../api/creator-cache.js";
   import { cacheGet, cacheSet, cacheKey, TTL } from "../../cache/cache.js";
   import { auth } from "../../auth/auth-store.svelte.js";
@@ -263,6 +265,8 @@
     onlineEvents = online;
     fromLink = origin;
     notOnline = null;
+    // It stays until the next press, and that press was on the design before this one.
+    publishError = '';
     addressesUrged = 0;
     whichAsked = 0;
     // The same link has the same id in every account, so the id alone does not tell designs apart.
@@ -590,6 +594,17 @@
     saveMySites(addr, mySites);
   }
 
+  // A website published again by itself has a new date, and perhaps a new runtime.
+  $effect(() => {
+    const now = pageRefresh.status;
+    if (now?.kind !== 'updated' || !now.pages.some((p) => p.kind === 'site')) return;
+    untrack(() => {
+      if (!_prevAddr || listFor !== _prevAddr) return;
+      listFor = '';
+      void loadMySites(_prevAddr);
+    });
+  });
+
   // ── Actions ───────────────────────────────────────────────────────────────────
   // Latest snapshot served to the preview tab on demand. The preview tab pulls
   // via a `woco-preview-request` handshake (see onMount below) — this removes
@@ -834,8 +849,7 @@
     publishError = err instanceof Error ? err.message : 'Publish failed';
     publishState = 'error';
     setTimeout(() => {
-      // Only auto-clear if still showing this same error — don't clobber
-      // a subsequent publish the user already started.
+      // The button only: the reason stays to be read. And never a publish started since.
       if (publishState === 'error') publishState = 'idle';
     }, 5000);
   }
@@ -923,6 +937,7 @@
 
   async function handlePublish() {
     if (publishState === 'publishing' || subEnsPointing || publishArming) return;
+    publishError = '';
     if (photosComing() > 0) return showPublishError(new Error('a picture is still being added. Publish again in a moment.'));
     if (outsideToCheck.length > 0) {
       addressesUrged++;
@@ -990,7 +1005,6 @@
 
     const publisher = draftOwner;
     publishState = 'publishing';
-    publishError = '';
     publishWaitNote = '';
     publishAbort?.abort();
     const abort = new AbortController();
@@ -1039,11 +1053,20 @@
       // Phase B: with a content-feed signer the site config becomes a
       // CLIENT-OWNED SOC (null → legacy platform-written path).
       const feedSigner = await auth.getContentFeedSigner();
+      // A page may be on its way out again by itself (creator/pages): this one waits for it.
+      return withPublishLock(() => putOnline(feedSigner));
+    };
+
+    const putOnline = async (feedSigner: Awaited<ReturnType<typeof auth.getContentFeedSigner>>) => {
       stillThatSite();
       // One copy for every step below: a change made from here on belongs to the next publish.
       const sent = { site: $state.snapshot(site) as Site, events: $state.snapshot(siteEvents) as SiteEventEntry[] };
+      const { readSiteEvents, withPublishedNames } = await import('../../api/site-events.js');
+      // One WoCo holds, opened by its id too: this copy may have no feed noted for it. A draft is not in the list.
+      const held = !!feedHash || mySites.some((r) => r.siteId === sent.site.siteId);
+      if (feedSigner && held) sent.site = await withPublishedNames(sent.site, feedSigner.address);
       // Without a feed signer the settings have no room for the addresses its events keep.
-      const read = feedSigner ? await (await import('../../api/site-events.js')).readSiteEvents(sent.site, sent.events) : null;
+      const read = feedSigner ? await readSiteEvents(sent.site, sent.events) : null;
       if (read && !read.ok) throw read.code === 'STRIPE_VERIFICATION_REQUIRED' ? new StripeVerificationNeeded(read.error) : new Error(read.error);
       stillThatSite();
       if (read?.data) sent.site.eventNames = site.eventNames = read.data.names;
@@ -1053,7 +1076,7 @@
       if (!feedRes.ok) throw new Error(feedRes.error ?? 'Publish failed');
 
       // parentAddress: build the site here on the shared runtime (#1032); the server checks it.
-      const deployRes = await deploySite(sent.site.siteId, { apiUrl: API_URL, gatewayUrl, wocoAppUrl: WOCO_APP_URL, site: sent.site, events: read?.data?.copies, parentAddress: auth.parent }, feedSigner, retry);
+      const deployRes = await deploySite(sent.site.siteId, { apiUrl: API_URL, gatewayUrl, wocoAppUrl: WOCO_APP_URL, site: sent.site, events: read?.data?.copies, settingsVersion: feedRes.settingsVersion, parentAddress: auth.parent }, feedSigner, retry);
       publishWaitNote = '';
       if (!deployRes.ok || !deployRes.data) {
         if (deployRes.code === 'BATCH_PURCHASE_REQUIRED') throw new BatchPurchaseNeeded();
@@ -1089,6 +1112,8 @@
       }
 
       const { deployed, sent } = result;
+      // Said to be out of date until it is asked again.
+      if (pageRefresh.stuck.length > 0) pageRefresh.soon();
       localStorage.setItem(`woco:site-content-hash:${sent.site.siteId}`, deployed.contentHash);
       // Online, but the account on screen is no longer the one it belongs to: its list is not touched.
       if (draftOwner !== publisher) {
@@ -1257,6 +1282,7 @@
     deployedUrl = '';
     feedHash = '';
     publishState = 'idle';
+    publishError = '';
     subEnsNotice = null;
     subEnsPointer = null;
     subEnsPointerNote = null;
@@ -1297,6 +1323,7 @@
   async function handleOpenSite(rec: MySiteRecord) {
     openError = '';
     publishState = 'idle';
+    publishError = '';
     // What was changed here and never published is nowhere else.
     const draft = readDraft(draftOwner, rec.siteId);
     if (draft) {
@@ -1799,8 +1826,8 @@
       <div class="publish-wait-note" role="status">{publishWaitNote}</div>
     {/if}
 
-    {#if publishState === 'error' && publishError}
-      <div class="publish-error-bar">
+    {#if publishState !== 'publishing' && publishError}
+      <div class="publish-error-bar" role="alert">
         <span>Publish failed: {publishError}</span>
       </div>
     {/if}

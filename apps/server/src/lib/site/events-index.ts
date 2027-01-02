@@ -22,12 +22,12 @@
 import { Topic } from "@ethersphere/bee-js";
 import { SITE_SCHEMA_VERSION, siteEventsIndexTopic, type SiteEventsIndex } from "@woco/shared";
 import { decodeJsonFeed, readFeedPageStrict } from "../swarm/feeds.js";
+import { createKeyedQueue } from "../util/concurrency.js";
 
 /** Comfortably longer than bee's lag behind an Etherna write (seconds, measured). */
 const FRESH_MS = 120_000;
 
 const written = new Map<string, { index: SiteEventsIndex; at: number }>();
-const locks = new Map<string, Promise<unknown>>();
 
 /** Call after a successful write of the index. */
 export function rememberWrittenEventsIndex(siteId: string, index: SiteEventsIndex): void {
@@ -68,13 +68,4 @@ export async function readEventsIndexForWrite(siteId: string): Promise<EventsInd
 }
 
 /** Run one read-modify-write of a site's index at a time, so two quick toggles both land. */
-export function withEventsIndexLock<T>(siteId: string, fn: () => Promise<T>): Promise<T> {
-  const prev = locks.get(siteId) ?? Promise.resolve();
-  const task = prev.catch(() => undefined).then(fn);
-  const tail = task.catch(() => undefined);
-  locks.set(siteId, tail);
-  void tail.then(() => {
-    if (locks.get(siteId) === tail) locks.delete(siteId);
-  });
-  return task;
-}
+export const withEventsIndexLock = createKeyedQueue();

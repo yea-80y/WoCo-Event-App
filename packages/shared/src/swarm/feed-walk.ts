@@ -13,9 +13,9 @@
  * downgrade.
  */
 
-import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
-import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
+import { bytesToHex, concatBytes, hexToBytes } from "@noble/hashes/utils.js";
+import { socSigner } from "./soc-signer.js";
 import { calculateCacAddress, calculateSocAddress, encodeSpan, splitStoredSoc } from "./soc.js";
 
 /** One update of the feed: its index and the 64-hex reference it points at. */
@@ -38,7 +38,6 @@ export type ChunkSource = (addressHex: string, signal: AbortSignal) => Promise<C
 
 const HEX40 = /^[0-9a-f]{40}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
-const PERSONAL_PREFIX = utf8ToBytes("\x19Ethereum Signed Message:\n32");
 /** v1 feed payload: 8-byte big-endian timestamp, then a 32-byte reference. */
 const V1_PAYLOAD_SIZE = 40;
 /** Bee's own probe shape: base+1, +2, +4 ... +128 per round. */
@@ -73,8 +72,7 @@ export function feedUpdateAddress(ownerHex: string, topicHex: string, index: num
 
 /**
  * The update at `index` if `raw` is exactly that SOC, signed by `owner`, carrying a
- * v1 payload; otherwise null. The signature is Bee's: personal-sign over
- * keccak256(identifier || cacAddress), which is what bee-js `Signature` recovers.
+ * v1 payload; otherwise null.
  */
 export function verifyFeedUpdate(
   raw: Uint8Array,
@@ -88,16 +86,7 @@ export function verifyFeedUpdate(
     if (bytesToHex(parts.span) !== bytesToHex(encodeSpan(parts.payload.length))) return null;
     if (parts.payload.length !== V1_PAYLOAD_SIZE) return null;
 
-    const v = parts.signature[64]!;
-    const recovery = v >= 27 ? v - 27 : v;
-    if (recovery !== 0 && recovery !== 1) return null;
-    const compact = new Uint8Array(65);
-    compact[0] = recovery;
-    compact.set(parts.signature.subarray(0, 64), 1);
-    const inner = keccak_256(concatBytes(identifier, calculateCacAddress(parts.span, parts.payload)));
-    const digest = keccak_256(concatBytes(PERSONAL_PREFIX, inner));
-    const pub = secp256k1.Signature.fromBytes(compact, "recovered").recoverPublicKey(digest).toBytes(false);
-    const signer = bytesToHex(keccak_256(pub.subarray(1)).subarray(12));
+    const signer = socSigner(identifier, calculateCacAddress(parts.span, parts.payload), parts.signature);
     if (signer !== strip0x(expected.owner)) return null;
 
     const ts = parts.payload.subarray(0, 8);
