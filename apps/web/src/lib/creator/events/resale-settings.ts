@@ -58,9 +58,10 @@ export function resaleFact(resale: ResaleSetting | null, d: Dates): string {
   return `People can resell their ticket ${from}. Stops ${stopLabel(resale.stopsMinutesAfterStart, d).replace(/^When/, "when")}.`;
 }
 
+/** Every ticket held, whether or not its buyer has reached the payment page: each of them may still finish. */
 export function buyingText(buying: number): string {
   if (buying === 0) return "";
-  return `${buying === 1 ? "1 resale ticket is" : `${buying} resale tickets are`} being bought right now.`;
+  return `${buying === 1 ? "1 resale ticket is" : `${buying} resale tickets are`} held for buyers right now.`;
 }
 
 /** Why nobody can buy one yet, for an organiser who wonders. */
@@ -73,7 +74,7 @@ export function waitingText(waitsFor: string[] | null): string {
 /** What switching it off does to the people already in the middle of it. */
 export function switchOffText(state: EventResaleState): string {
   const up = state.listed ? `${state.listed === 1 ? "1 ticket is" : `${state.listed} tickets are`} up for resale. ` : "";
-  const buying = state.buying > 0 ? ` ${buyingText(state.buying)} Anyone already paying for one still gets it.` : "";
+  const buying = state.buying > 0 ? ` ${buyingText(state.buying)} Anyone with one held can still buy it.` : "";
   return `${up}Once you save, nobody new can put one up or buy one. A ticket that hasn't sold still works for the person who has it.${buying}`;
 }
 

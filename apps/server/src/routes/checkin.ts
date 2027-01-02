@@ -262,7 +262,7 @@ const canResell = (eventId: string, event: Pick<EventFeed, "series">): boolean =
 const resaleNow = async (eventId: string, event: EventFeed): Promise<EventResaleState> => {
   const ids = event.series.map((s) => s.seriesId), stopped = resaleStopped(eventId);
   const on = stopped === false && Date.now() < resaleStopsAt(event, null);
-  const waits = on ? await Promise.all(event.series.filter((s) => !s.seating && !s.gate).map((s) => waitsFor(event, s.seriesId, Infinity))) : [];
+  const waits = on ? await Promise.all(event.series.filter((s) => !s.seating && !s.gate).map((s) => waitsFor(event, s.seriesId, Infinity).catch(() => null))) : [];
   const names = [...new Set(waits.flatMap((w) => w ?? []))];
   return {
     stopped,

@@ -56,7 +56,8 @@ export async function waitsFor(event: EventFeed, seriesId: string, maxAgeMs: num
     const on = stillSells(s, now) ? deps.sellsOn(event.eventId, s.seriesId) : null;
     return on ? [{ name: s.name, ...on }] : [];
   });
-  if (selling.length > WAVES_READ) return null;
+  // An answer, not "not known": that is asked again for ever, and each time counts as a sale this server failed (saleSupply alarm).
+  if (selling.length > WAVES_READ) return selling.map((s) => s.name);
   const left = await Promise.all(selling.map(async (s) => {
     const supply = await deps.supply(s.contract, s.onChainEventId, maxAgeMs).catch(() => null);
     if (!supply || supply.kind === "unknown") return null;

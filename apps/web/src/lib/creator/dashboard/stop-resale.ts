@@ -7,7 +7,7 @@ import { clockTime } from "../../scanner/admission.js";
 
 export const NO_SIGNAL = "No signal at the venue? Stop resale before you go, while you still have a connection.";
 export const STOP_WARNING =
-  "This can't be undone. Nobody will be able to put up or buy a resold ticket for this event again, even if you move the date. Anyone already paying for one still gets it.";
+  "This can't be undone. Nobody will be able to put up or buy a resold ticket for this event again, even if you move the date. Anyone with one held can still buy it.";
 
 /** `stopped` as the server says it (`EventResaleState`). */
 export function doorResale(stopped: boolean | null, event: Pick<EventFeed, "startDate" | "endDate" | "resale">, now: number): { text: string; canStop: boolean } {

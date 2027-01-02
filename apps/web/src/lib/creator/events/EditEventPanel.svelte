@@ -55,6 +55,8 @@
   /** Undefined = not read yet, or none of this event's tickets can be resold: nothing is offered. Null = could not be read. */
   let resaleState = $state<EventResaleState | null | undefined>(undefined);
   const switchingOff = $derived(!resale && !!readResaleSetting(event.resale));
+  /** Off is taken whatever else the server can say of resale, so it is offered while nothing else is. */
+  let offAnyway = $state(false);
   // Read again when it is switched off, so what the organiser is told about buyers is of that moment.
   $effect(() => {
     void switchingOff;
@@ -172,6 +174,7 @@
     // the on-chain ownership proof that only stamp-event performs.
     if (removeName && event.subEnsLabel) updates.subEnsLabel = null;
     if (resaleState?.stopped === false && !sameResale(resale, event.resale)) updates.resale = resale;
+    else if (offAnyway && resaleState !== undefined && typeof resaleState?.stopped !== "boolean") updates.resale = null;
     return updates;
   }
 
@@ -308,6 +311,12 @@
     <p class="resale-note">
       {resaleState?.stopped ? "Ticket resale has closed for good for this event." : "We can't check ticket resale for this event right now. Try again shortly."}
     </p>
+    {#if !resaleState?.stopped && readResaleSetting(event.resale)}
+      <label class="name-toggle">
+        <input type="checkbox" bind:checked={offAnyway} />
+        <span>Switch ticket resale off</span>
+      </label>
+    {/if}
   {/if}
 
   {#if event.subEnsLabel}

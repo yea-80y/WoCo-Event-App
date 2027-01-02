@@ -42,6 +42,8 @@ export async function holdTickets(a: {
   const { eventId, seriesId, event, series, contract, onChainEventId } = a;
   // Before the lock. A buyer who has a hold gets it back whatever this says: nothing below is asked for them.
   const open = a.pool === "own" || (await openToNewBuyers(eventId, seriesId));
+  // Asking for another number gives the hold up first: not while the answer would be no, or they end with nothing.
+  if (open !== true && a.replaceReservationId) return open === null ? { ok: false, error: "SupplyUnknown" } : { ok: false, error: "InsufficientSeats", available: 0, physicalAvailable: 0 };
   // How many seats one network may hold unpaid at THIS event (#223), sized from the declared
   // supply, with this series at no more than the live supply the read below sees (a ledger2 cut).
   const seatCap = seatCapForReserve(event.series, seriesId);

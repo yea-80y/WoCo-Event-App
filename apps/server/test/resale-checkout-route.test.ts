@@ -16,7 +16,7 @@ import type { Bee } from "@ethersphere/bee-js";
 import { buildEditionTree, bytesToHex0x, issuingAddress, manifestV2Digest, signManifestV2, type EventFeed, type ManifestV2Body } from "@woco/shared";
 
 const CHAIN = 42161, LEDGER2 = "0x" + "2e".repeat(20), SERIES = "series-0001";
-const EVENTS = Array.from({ length: 40 }, (_, i) => `e0000000-0000-4000-8000-0000000009${(0x10 + i).toString(16)}`);
+const EVENTS = Array.from({ length: 60 }, (_, i) => `e0000000-0000-4000-8000-0000000009${(0x10 + i).toString(16)}`);
 const onChainIdOf = (eventId: string) => "0x" + eventId.slice(-2).repeat(32);
 const ISSUER_KEY = new Uint8Array(32).fill(7), issuer = issuingAddress(ISSUER_KEY);
 const body: ManifestV2Body = {
@@ -283,6 +283,38 @@ test("the organiser adds tickets while somebody is buying a resold one: theirs s
   assert.equal((await checkout(id, held)).status, 200);
 });
 
+test("ten minutes on, with the organiser's tickets on sale again: no second payment page, and the first still sells", async (t) => {
+  const id = liveEvent();
+  up(id);
+  const held = await hold(id);
+  assert.equal((await checkout(id, held)).status, 200);
+  chain.sold = 40n;
+  supply.__resetSaleSupplyForTests();
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 11 * 60_000 });
+  prime(id, {}, {}); // what was read of the event is older than it is kept
+  const again = await checkout(id, held);
+  assert.deepEqual([again.status, sent.length], [409, 1], JSON.stringify(again.json));
+  assert.match(again.json.error, /haven't been charged/);
+  assert.deepEqual([shut, isHeld(held)], [[], true], "the page they have is left alone");
+});
+
+test("another number while the organiser has tickets again, or that is not known: a no that leaves the hold they have", async () => {
+  for (const [what, status] of [["tickets added", 409], ["no answer", 503]] as const) {
+    chain.sold = 50n;
+    supply.__resetSaleSupplyForTests();
+    const id = liveEvent();
+    up(id);
+    up(id);
+    const held = await hold(id);
+    if (what === "tickets added") chain.sold = 40n;
+    supply.__resetSaleSupplyForTests();
+    if (what === "no answer") supply.__setSaleSupplyReaderForTests(async () => { throw new Error("rpc"); });
+    const r = await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: 2, resale: true, replaceReservationId: held });
+    supply.__setSaleSupplyReaderForTests(null);
+    assert.deepEqual([r.status, isHeld(held)], [status, true], what);
+  }
+});
+
 test("the hold is of one kind and the request of the other: hold again, either way round", async () => {
   chain.sold = 40n;
   const id = liveEvent(EARLY);
@@ -369,6 +401,14 @@ const letGo = (eventId: string, reservationId: string) => post(`/api/events/${ev
 const lasts = (id: string) => (Date.parse(getReservation(id)!.expiresAt) - Date.now()) / 60_000;
 const settled = async (done: () => boolean) => { for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 10)); };
 const last = () => `cs_new_${made}`;
+
+test("resold, two at once: the booking fee is the order's, and the higher of the two is taken on the order", async () => {
+  const id = liveEvent({}, { payment: { price: "10", currency: "GBP", stripeEnabled: true, feePassedToCustomer: true, buyerFeePercent: 6 } });
+  up(id);
+  up(id);
+  assert.equal((await checkout(id, await hold(id, 2), 2)).status, 200);
+  assert.deepEqual(sent.map(total), [2120], "not twice what one ticket pays (1069)");
+});
 
 test("the hold lasts as long as the payment page, and ends with it", async (t) => {
   const id = liveEvent();

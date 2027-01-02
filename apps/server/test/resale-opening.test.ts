@@ -98,9 +98,13 @@ test("anything not certain is not open", async () => {
   assert.equal(await world({ early: { left: 0 } }).open("gone"), null);
   const none: Deps = { getEvent: async () => null, recordsReadable: () => true, sellsOn: () => null, supply: async () => ({ kind: "unknown" }) };
   assert.equal(await openToNewBuyers("ev", "early", undefined, none), null);
-  const many = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`w${i}`, { left: 0 }]));
-  const c = world(many);
-  assert.deepEqual([await c.waits("w0"), c.w.asked], [null, []], "never one chain read for each of hundreds");
+});
+
+test("more waves than anybody sells: shut, without a chain read for each, and never \"ask again\"", async () => {
+  const many = (n: number) => world(Object.fromEntries(Array.from({ length: n }, (_, i) => [`w${i}`, { left: 0 }])));
+  const c = many(21), d = many(20);
+  assert.deepEqual([(await c.waits("w0"))!.length, await c.open("w0"), c.w.asked], [21, false, []]);
+  assert.deepEqual([await d.waits("w0"), await d.open("w0")], [[], true]);
 });
 
 test("switched off is a no, whatever is left and whether or not that can be read", async () => {

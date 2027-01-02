@@ -52,8 +52,8 @@ test("the time it stops, and that the door needs a signal until then", () => {
 
 test("switching it off: the organiser is told who is in the middle of it", () => {
   const s = (listed: number | null, buying: number) => switchOffText({ stopped: false, listed, buying });
-  assert.match(s(3, 2), /^3 tickets are up for resale\. Once you save, nobody new .* 2 resale tickets are being bought right now\. Anyone already paying for one still gets it\.$/);
-  assert.match(s(1, 1), /^1 ticket is up .* 1 resale ticket is being bought right now\./);
+  assert.match(s(3, 2), /^3 tickets are up for resale\. Once you save, nobody new .* 2 resale tickets are held for buyers right now\. Anyone with one held can still buy it\.$/);
+  assert.match(s(1, 1), /^1 ticket is up .* 1 resale ticket is held for buyers right now\./);
   for (const quiet of [s(0, 0), s(null, 0)]) assert.match(quiet, /^Once you save, nobody new can put one up or buy one\. A ticket that hasn't sold still works for the person who has it\.$/);
   assert.equal(buyingText(0), "");
 });
@@ -101,5 +101,7 @@ test("publish and save send what is on the screen", () => {
   const edit = src("events/EditEventPanel");
   assert.match(edit, /if \(resaleState\?\.stopped === false && !sameResale\(resale, event\.resale\)\) updates\.resale = resale;/);
   assert.match(edit, /\{#if resaleState\?\.stopped === false\}[\s\S]*<ResaleSettings bind:resale/, "never offered once closed for good, or while nobody can say");
+  assert.match(edit, /else if \(offAnyway && resaleState !== undefined && typeof resaleState\?\.stopped !== "boolean"\) updates\.resale = null;/, "off, and only off, while nobody can say");
+  assert.match(edit, /\{#if !resaleState\?\.stopped && readResaleSetting\(event\.resale\)\}\s*<label[^>]*>\s*<input type="checkbox" bind:checked=\{offAnyway\}/);
   assert.match(edit, /resaleState \?\?= null/, "a later read that fails does not drop a choice being made");
 });
