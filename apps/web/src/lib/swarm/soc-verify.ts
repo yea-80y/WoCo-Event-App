@@ -14,8 +14,8 @@
  * identifier.
  */
 
-import { Signature } from "@ethersphere/bee-js";
-import { calculateCacAddress, encodeSpan, socSignDigest } from "@woco/shared";
+import { calculateCacAddress, encodeSpan } from "@woco/shared";
+import { socSigner } from "@woco/shared/swarm/soc-signer";
 
 export interface ServedSoc {
   /** hex, with or without 0x — all lowercased inside. */
@@ -55,9 +55,8 @@ export function verifyServedSoc(
     if (bytesToHex(span) !== bytesToHex(encodeSpan(soc.payload.length))) return { ok: false, reason: "span does not match payload" };
     const signature = hexToBytes(soc.signature);
     if (signature.length !== 65) return { ok: false, reason: "signature is not 65 bytes" };
-    const digest = socSignDigest(identifier, calculateCacAddress(span, soc.payload));
-    const recovered = strip(new Signature(signature).recoverPublicKey(digest).address().toHex());
-    if (recovered !== owner) return { ok: false, reason: "signature does not recover to owner" };
+    const signer = socSigner(identifier, calculateCacAddress(span, soc.payload), signature);
+    if (signer !== owner) return { ok: false, reason: "signature does not recover to owner" };
     return { ok: true };
   } catch (e) {
     return { ok: false, reason: `malformed: ${(e as Error)?.message ?? String(e)}` };
