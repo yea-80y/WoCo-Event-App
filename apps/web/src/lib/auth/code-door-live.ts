@@ -159,8 +159,7 @@ export function liveCodeDoorIo(h: CodeDoorHost, opts: { first: PasskeyWindowCode
       if (!seed) throw new Error("no seed for the recovery code's envelope");
       await writeSafePortability({ portability: door.keys, account: h.account, identitySeed: seed, firstWrite: true });
     },
-    // After the envelope, only a final read that shows the key off the account is certain. A refusal is not: the
-    // read-back of a change already sent can refuse too (a malformed answer from the chain).
+    // After the envelope, only a final read that shows the key off the account is certain.
     certainlyOff: (e, door) => addRecordCanGo(e, door.address),
     adopt: async (ring) => (await import("../keyring/account-keys.js")).adoptOwnRing(h.keys(), h.account, ring.chain),
     async label(door) {

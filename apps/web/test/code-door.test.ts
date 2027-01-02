@@ -312,14 +312,14 @@ test("nine ways in: another code is refused, a Replace still fits; at ten nothin
 test("what is certain after the envelope: a final 'no' alone; a refusal, an unknown outcome and a listed key are not", () => {
   const { io, door } = onChain(new FakeSafeChain(A1, { deployed: true, owners: [A1] }));
   const state = (owners: string[]) => ({ owners }) as never;
-  assert.equal(io.certainlyOff(new SafeOpRefusedError("x", "x"), door), false, "the read-back of a sent change can refuse too");
+  assert.equal(io.certainlyOff(new SafeOpRefusedError("x", "x"), door), false, "a refusal is no proof of what the chain holds");
   assert.equal(io.certainlyOff(Object.assign(Object.create(SafeOpDeadError.prototype), { state: state([A1]) }), door), true);
   assert.equal(io.certainlyOff(Object.assign(Object.create(SafeAccountChangedError.prototype), { state: state([A1, door.address]) }), door), false);
   assert.equal(io.certainlyOff(Object.assign(Object.create(SafeOpUnknownError.prototype), {}), door), false);
   assert.equal(io.certainlyOff(new Error("network"), door), false);
 });
 
-test("a refusal from the read-back, after the change was sent, never says the code was not added (Fable PR 3 review R1)", async () => {
+test("a malformed read-back, after the change was sent, never says the code was not added (Fable PR 3 review R1)", async () => {
   const c = new FakeSafeChain(A1, { deployed: true, owners: [A1] });
   const base = c.env();
   const env: SafeAccountEnv = {
@@ -330,7 +330,7 @@ test("a refusal from the read-back, after the change was sent, never says the co
     },
   };
   const { io, door, log } = onChain(c, { env });
-  await quiet(() => assert.rejects(addCodeDoor(io), (e: Error) => e instanceof CodeMaybeAddedError && (e.reason as Error) instanceof SafeOpRefusedError));
+  await quiet(() => assert.rejects(addCodeDoor(io), (e: Error) => e instanceof CodeMaybeAddedError && (e.reason as Error) instanceof SafeOpUnknownError));
   assert.ok(log.includes("envelope"));
   assert.ok(c.sim.owners.map((o) => o.toLowerCase()).includes(door.address), "the account lists it: 'delete it' would have cost the person their code");
 });
