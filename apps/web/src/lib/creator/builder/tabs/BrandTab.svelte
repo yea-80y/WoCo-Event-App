@@ -1,8 +1,8 @@
 <script lang="ts">
   import FontPicker from "../FontPicker.svelte";
   import type { Site, RadiusScale, SitePalette, NavStyleId, LogoSize } from "@woco/shared";
-  import { compressImage, imgPreset } from "../../../utils.js";
-  import { builderImageUrl, holdPhoto, isHeld } from "../held-photos.svelte.js";
+  import { addSiteLogo } from "../add-photo.js";
+  import { builderImageUrl, isHeld } from "../held-photos.svelte.js";
   import ColorField from "../ColorField.svelte";
   import { routeHref } from "../../../router/router.svelte.js";
 
@@ -28,14 +28,9 @@
   async function handleLogoFile(e: Event) {
     const file = (e.currentTarget as HTMLInputElement).files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      logoError = 'Please select an image file';
-      return;
-    }
-
     logoError = '';
     try {
-      site.theme.logoSwarmRef = await holdPhoto(await compressImage(file, imgPreset.logo));
+      site.theme.logoSwarmRef = await addSiteLogo(file);
     } catch (err) {
       logoError = err instanceof Error ? err.message : 'Could not add the logo';
     }

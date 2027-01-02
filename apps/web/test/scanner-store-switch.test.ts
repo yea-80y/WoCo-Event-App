@@ -246,7 +246,7 @@ test("a check-in written while the tab switched events stays out of the new even
   const scanner = await openTab(t);
   await scanner.openEvent("event-a");
   const gate = hold(t, "__scannerMarkGate");
-  const checking = scanner.manualCheckin("ser-event-a", 1);
+  const checking = scanner.manualCheckin({ seriesId: "ser-event-a", edition: 1 });
   await gate.reached; // stored under event-a; the store has not updated memory yet
   await scanner.switchTo("event-b");
   gate.release();

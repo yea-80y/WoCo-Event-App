@@ -338,7 +338,7 @@ function fakeDeps(o: FakeOpts = {}) {
   /** Sales handed to a cancellation's refund job (#644). */
   const cancellationQueue: Array<{ eventId: string; sessionId: string; paymentIntentId: string; account: string }> = [];
   /** Door entries asked for (the live door attendee list). */
-  const doorEntries: Array<{ eventId: string; tickets: Array<{ seriesId: string; edition: number }>; who: { email?: string; buyerName?: string } }> = [];
+  const doorEntries: Array<{ eventId: string; tickets: Array<{ seriesId: string; edition: number; owner: string }>; who: { email?: string; buyerName?: string } }> = [];
   /** The (site, event) each theme read was for: the live dep checks the site is the event's organiser's. */
   const themeAsked: Array<[string, string]> = [];
   /** Held ticket copies asked for (#983). */
@@ -1522,7 +1522,7 @@ test("door entries: one per issued ticket, after the email, with the email and t
   assertInvariant(outcome, session(), f);
   assert.equal(f.doorEntries.length, 1);
   assert.equal(f.doorEntries[0]!.eventId, EVENT_ID);
-  assert.deepEqual(f.doorEntries[0]!.tickets, [{ seriesId: SERIES_ID, edition: 1 }, { seriesId: SERIES_ID, edition: 2 }]);
+  assert.deepEqual(f.doorEntries[0]!.tickets.map((t) => ({ ...t, owner: t.owner.toLowerCase() })), [1, 2].map((edition) => ({ seriesId: SERIES_ID, edition, owner: f.burnerAddresses[edition - 1] })));
   assert.deepEqual(f.doorEntries[0]!.who, { email: "buyer@example.com", buyerName: "Ada Lovelace" });
   inOrder(f.calls, "sendTicketEmail", "sealDoorEntries", "never before the email");
   inOrder(f.calls, "sendTicketEmail", "recordTicketsEmailed", "only once it was accepted");

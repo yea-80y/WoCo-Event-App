@@ -51,7 +51,7 @@ export const SITE_LINK_LIMITS = {
 export const SITE_LINK_LOOK = ["name", "about", "colours", "fonts", "corners", "opening"] as const;
 /** In the order they appear on the page. */
 export const SITE_LINK_FLOW = [
-  "page", "block", "row", "col", "heading", "text", "photo", "button", "ticker", "events", "hours", "contact", "listing",
+  "page", "block", "row", "col", "heading", "text", "photo", "button", "ticker", "events", "gallery", "hours", "contact", "listing",
 ] as const;
 type LookField = (typeof SITE_LINK_LOOK)[number];
 type FlowField = (typeof SITE_LINK_FLOW)[number];
@@ -332,6 +332,11 @@ export function readSiteLink(query: string): SiteLinkReading {
       case "events": {
         const title = words(raw, L.title);
         own({ id: id(), type: "eventsGrid", mode: "upcoming", ...(title ? { title } : {}) });
+        break;
+      }
+      case "gallery": {
+        const title = words(raw, L.title);
+        own({ id: id(), type: "gallery", images: [], ...(title ? { title } : {}) });
         break;
       }
       // Of the whole site, not of the place it stands: every events list shows them.

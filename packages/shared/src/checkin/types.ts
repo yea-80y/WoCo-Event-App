@@ -98,9 +98,10 @@ export interface CheckinConflict {
 /**
  * The pack version this code builds and reads. A scanner sends the highest it reads in
  * SCANNER_PACK_HEADER; one that sends none reads version 1, which has no seats, so it is
- * refused a pack (and a claim) for any event with a seated ticket type.
+ * refused a pack (and a claim) for any event with a seated ticket type. One below 3 does not
+ * know `askFor`, so it is refused a pack wherever tickets can be resold.
  */
-export const CHECKIN_PACK_VERSION = 2;
+export const CHECKIN_PACK_VERSION = 3;
 export const SCANNER_PACK_HEADER = "X-Scanner-Pack";
 
 /** `seats[i]` for a ticket with no seat: the ledger's NO_SEAT (moved out, or never claimed). */
@@ -135,10 +136,15 @@ export interface CheckinSeries {
   voidSlots?: number[];
 }
 
+export interface TicketRef {
+  seriesId: string;
+  edition: number;
+}
+
 /** Everything a scanner device needs to operate offline. */
 export interface CheckinPack {
-  /** 1 = no seats and no unread owners; 2 = CHECKIN_PACK_VERSION. */
-  v: 1 | 2;
+  /** 1 = no seats and no unread owners; 2 = both; 3 = `askFor`, CHECKIN_PACK_VERSION. */
+  v: 1 | 2 | 3;
   eventId: string;
   eventTitle: string;
   eventDate?: string;
@@ -150,6 +156,14 @@ export interface CheckinPack {
   checkins: CheckinRecord[];
   /** The pass's door mode (#641). Absent reads as "several". */
   doorMode?: DoorMode;
+  /**
+   * "single" passes: the tickets this phone may not let in by itself, as they could have a new holder by the
+   * time they are scanned. It asks the server, and with no answer nobody gets in on them. "all" until resale
+   * has stopped for the event for good. Absent = none of its tickets can be resold.
+   */
+  askFor?: "all" | TicketRef[];
+  /** With "all": from when a newer list can let this phone work with no signal. Absent = not known. */
+  finalFrom?: string;
   generatedAt: string;
 }
 
@@ -172,6 +186,8 @@ export interface RosterEntry {
   email?: string;
   /** "sale": from a door entry, so `name` is the name on the card, not an order answer. */
   source?: "sale";
+  /** The code the ticket had when this was this person's, lowercase. Another by now = it is somebody else's ticket. */
+  owner?: string;
 }
 
 /** A door entry once opened: what one sale tells the door, sealed at fulfilment. */
@@ -182,6 +198,8 @@ export interface DoorEntryPlaintext {
   email?: string;
   /** The name Stripe holds for the card - the payer's, not necessarily the attendee's. */
   buyerName?: string;
+  /** As `RosterEntry.owner`. */
+  owner?: string;
 }
 
 /** One line of an event's door entries log. A removal (an erased order) is final. */

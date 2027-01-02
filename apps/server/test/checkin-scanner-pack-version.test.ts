@@ -78,9 +78,9 @@ test("/pack refuses an old scanner on the record BEFORE any chain read, and on t
   const { readFileSync } = await import("node:fs");
   const src = readFileSync(new URL("../src/routes/checkin.ts", import.meta.url), "utf8");
   const pack = src.slice(src.indexOf('checkin.get("/:eventId/pack"'), src.indexOf('checkin.post("/:eventId/sync"'));
-  const before = pack.indexOf("if (packVersion < 2 && event.series.some((s) => registrationSeatingFor(eventId, s.seriesId))) return outdatedForSeats();");
+  const before = pack.indexOf("if (packVersion < 2 && event.series.some((s) => registrationSeatingFor(eventId, s.seriesId))) return tooOld();");
   const reads = pack.indexOf("series.push(await packSeries(eventId, s, packSeriesDeps));");
-  const after = pack.indexOf("if (packVersion < 2 && series.some((s) => s.seated)) return outdatedForSeats();");
+  const after = pack.indexOf("if (packVersion < 2 && list.series.some((s) => s.seated)) return tooOld();");
   assert.ok(before > 0 && reads > before && after > reads, "record check, then the reads, then the ledger check");
-  assert.match(pack, /v: packVersion >= 2 \? CHECKIN_PACK_VERSION : 1,/);
+  assert.match(pack, /v: Math\.min\(packVersion, CHECKIN_PACK_VERSION\)/);
 });

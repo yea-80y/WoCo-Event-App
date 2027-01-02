@@ -1,6 +1,6 @@
 /**
  * The door's list, built from the organiser's decrypted orders: each ticket, its
- * ticket type, a name and an email - nothing else (owner, 2026-10-15). The other
+ * ticket type and code, a name and an email - nothing else (owner, 2026-10-15). The other
  * order-form answers (dietary needs, custom questions) stay on the dashboard; the
  * door does not need them to let someone in.
  */
@@ -10,6 +10,8 @@ export interface DoorRosterOrder {
   seriesId: string;
   seriesName?: string;
   edition: number;
+  /** Who the ledger says holds the ticket: a key of its own, no account of anybody's. */
+  claimerAddress?: string;
 }
 
 export interface DoorRosterDecrypted {
@@ -35,6 +37,7 @@ export function buildRosterEntries(
       edition: order.edition,
       ...(typeof name === "string" && name ? { name } : {}),
       ...(typeof email === "string" && email ? { email } : {}),
+      ...(order.claimerAddress ? { owner: order.claimerAddress.toLowerCase() } : {}),
     };
   });
 }

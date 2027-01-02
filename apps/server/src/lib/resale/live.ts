@@ -23,9 +23,10 @@ import { buyerEmailNow } from "../ticket-hold/contact-live.js";
 import { movesOfSale, ticketMoving } from "../ticket-move/store.js";
 import { eventVerdict } from "../takedown/gate.js";
 import { closeStaleListings, type ListDeps } from "./list.js";
-import { cardTag } from "./card-limit.js";
-import { dropCardTags, fateOfListing, soldForCard } from "./resales.js";
+import { CARD_LIMIT, cardTag } from "./card-limit.js";
+import { dropCardTags, fateOfListing, resalesReadable, soldForCard } from "./resales.js";
 import { trimToStock } from "./trim.js";
+import { resaleStopped } from "./stops.js";
 import { closeListing, getListing, listingFor, listingsReadable, liveListings, newestListing, openListing, openListings, pruneListings, setWinding } from "./store.js";
 import { settleWinding } from "./winding.js";
 
@@ -38,6 +39,7 @@ export const liveListDeps: ListDeps = {
   isOrderErased: (sale) => !!sale.orderRef && isOrderErased(sale.orderRef),
   cancellationGate,
   contentVerdict: eventVerdict,
+  resaleStopped,
   getEvent: getSettledEvent,
   contractFor: registrationContractFor,
   eventEndMs: chainEventEndMsAt,
@@ -74,14 +76,16 @@ export const liveListDeps: ListDeps = {
   settleWinding,
   holdsOnReturns,
   fateOfListing,
-  sellerCard: async (sale) => {
+  resalesReadable: (eventId) => resalesReadable({ eventId }),
+  cardLimit: CARD_LIMIT,
+  sellerCard: async (sale, eventId) => {
     const pi = await getStripe().paymentIntents.retrieve(sale.paymentIntentId, { expand: ["latest_charge"] }, { stripeAccount: sale.connectedAccountId });
     const charge = typeof pi.latest_charge === "object" ? pi.latest_charge : null;
     if (!charge) throw new Error("no charge on the payment");
     const fingerprint = charge.payment_method_details?.card?.fingerprint;
     // Without one the limit does nothing for this payment: worth knowing if it happens a lot.
     if (!fingerprint) console.warn(`[resale] ${sale.sessionId}: Stripe gave no card fingerprint, counted by payment`);
-    return cardTag(sale.connectedAccountId, fingerprint ? { fingerprint } : { paymentIntentId: sale.paymentIntentId });
+    return cardTag(eventId, fingerprint ? { fingerprint } : { paymentIntentId: sale.paymentIntentId });
   },
   liveListings,
   soldForCard,

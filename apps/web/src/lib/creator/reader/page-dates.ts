@@ -2,7 +2,7 @@
  * Dates and times as people write them on a page: "Sat 30 Jan 27", "January 6, 2027 | 19:00",
  * "Thu 4 - Sat 13 Feb". Read word by word, never by one long pattern: the page is a stranger's,
  * and the work must grow with its length and no faster. A wrong day sends people to a closed door,
- * so what could be two days is given back as `unsure`, never as either.
+ * so what could be two days is given back as `unsure`, with both for the organiser to choose from.
  */
 
 export interface Today {
@@ -23,6 +23,10 @@ export interface WrittenDate {
   yearless?: true;
   /** A date, but of which day the page does not say: "05/02/2027", "Night 2 - 12 Feb". */
   unsure?: true;
+  /** The days an unsure one could be, where the page's words offer any. */
+  days?: string[];
+  /** Only which number is the month is in doubt, and then for every date the page writes so. The day first, in `days`. */
+  order?: true;
   /** Perhaps no date, or no longer the day: whatever else is written near it is believed first. */
   weak?: true;
 }
@@ -39,6 +43,8 @@ interface Word {
   /** What stands between the word before and this one, edges left out. */
   gap: string;
   line: boolean;
+  /** The first word of an element, or of a line. */
+  opens: boolean;
   /** In another element than the word before, or on another line. */
   edge: boolean;
 }
@@ -94,7 +100,7 @@ function wordsOf(text: string): Word[] {
     last = m.index + m[0].length;
     out.push({
       text: digits ? m[0] : plain(m[0]), from: m.index, to: last, number: digits ? Number(m[0]) : null,
-      gap: between.replaceAll(EDGE, "").slice(0, 12), line: between.includes("\n"), edge: out.length === 0 || between.includes(EDGE) || between.includes("\n"),
+      gap: between.replaceAll(EDGE, "").slice(0, 12), line: between.includes("\n"), opens: between.endsWith(EDGE) || between.includes("\n"), edge: out.length === 0 || between.includes(EDGE) || between.includes("\n"),
     });
   }
   return out;
@@ -164,13 +170,19 @@ export function datesIn(text: string, today: Today): WrittenDate[] {
     if (weekday !== undefined) return fallsOn(y, m, d) === weekday ? y : null;
     return !next || next.edge || /\S/.test(next.gap) || y === yearFor(m, d, undefined, now) ? y : "unsure";
   };
-  const add = (m: number, d: number, y: number | null, first: number, last: number, weekday = weekdayBefore(first)): boolean => {
+  const dayOf = (m: number, d: number, y: number | null, weekday?: number): string | null => {
     const real = y ?? yearFor(m, d, weekday, now);
-    if (real === null || !realDay(real, m, d)) return false;
-    out.push({ day: iso(real, m, d), from: words[weekday === undefined ? first : first - 1]!.from, to: words[last]!.to, ...(y === null ? { yearless: true } : {}) });
+    return real === null || !realDay(real, m, d) ? null : iso(real, m, d);
+  };
+  const add = (m: number, d: number, y: number | null, first: number, last: number, weekday = weekdayBefore(first)): boolean => {
+    const day = dayOf(m, d, y, weekday);
+    if (day === null) return false;
+    out.push({ day, from: words[weekday === undefined ? first : first - 1]!.from, to: words[last]!.to, ...(y === null ? { yearless: true } : {}) });
     return true;
   };
-  const doubt = (first: number, last: number, weak = false): void => { out.push({ day: "", from: words[first]!.from, to: words[last]!.to, unsure: true, ...(weak ? { weak: true } : {}) }); };
+  const doubt = (first: number, last: number, days: (string | null)[], more: Pick<WrittenDate, "weak" | "order"> = {}): void => {
+    out.push({ day: "", from: words[first]!.from, to: words[last]!.to, unsure: true, days: [...new Set(days.filter((d) => d !== null))], ...more });
+  };
   /** The month at `i` begins a name: "Marc Almond", "May Day Special", "June's Night". */
   const runsOn = (i: number): boolean => {
     const next = words[i + 1];
@@ -211,7 +223,7 @@ export function datesIn(text: string, today: Today): WrittenDate[] {
       const one = ways.length < 2 || n.a === n.b ? ways[0]
         : ways.find((x) => fallsOn(n.y, x.m, x.d) === weekday) ?? ways.find((x) => x.way === order);
       if (one) add(one.m, one.d, n.y, i, i + 2, weekday);
-      else if (ways.length > 0) doubt(i, i + 2);
+      else if (ways.length > 0) doubt(i, i + 2, ways.map((x) => iso(n.y, x.m, x.d)), { order: true });
       else continue;
       i += 2;
       continue;
@@ -237,20 +249,21 @@ export function datesIn(text: string, today: Today): WrittenDate[] {
       const d = words[before]!.number!, weekday = weekdayBefore(before), y0 = i + 1;
       let y = yearAt(y0, m, d, weekday), last = y === null ? i : y0;
       if (y === null && said(y0).length === 2 && words[y0]!.number === null && said(y0 + 1).length === 4) { y = yearAt(y0 + 1, m, d, weekday); if (y !== null) last = y0 + 1; }
-      // A badge or a tile beside a name, "18+" and "Jan Akkerman": the block may say its day in full further on.
-      if (across && y === null && runsOn(i)) { doubt(before, i, true); continue; }
+      // A badge or a tile beside a name, "18+" and "Jan Akkerman": the block may say its day in full further on. "15<sup>th</sup> May Doors 7pm" is neither.
+      if (across && y === null && runsOn(i) && !(ordinal(before) && !words[i]!.opens)) { doubt(before, i, [blank(after(before)) ? dayOf(m, d, null, weekday) : null], { weak: true }); continue; }
       // "S Club 7 March 5, 2027": the year says which of the two numbers is the day.
       const full = monthDay && y === null && said(after(on)).length === 4 && yearAt(after(on), m, words[on]!.number!, undefined) !== null;
       const other = monthDay && y === null && (full || (across && !words[on]!.edge) || (!apart(before) && across === words[on]!.edge));
-      if (y === "unsure" || (other && !full && !across)) { doubt(before, last); i = last; continue; }
+      if (y === "unsure") { doubt(before, last, [dayOf(m, d, null, weekday), dayOf(m, d, 2000 + words[y0]!.number!)]); i = last; continue; }
+      if (other && !full && !across) { doubt(before, last, [dayOf(m, d, null, weekday), dayOf(m, words[on]!.number!, null)]); i = last; continue; }
       if (!other && add(m, d, y, before, last, weekday)) {
         startOfRun(before, m, d);
         i = last;
         continue;
       }
     }
-    if (its === "unsure") {
-      doubt(i, after(on) - 1);
+    if (typeof its === "object") {
+      doubt(i, after(on) - 1, [dayOf(m, words[on]!.number!, null), dayOf(its.or, words[on]!.number!, null)]);
       i = after(on) - 1;
     } else if (monthDay) {
       const d = words[on]!.number!, weekday = weekdayBefore(i);
@@ -260,7 +273,7 @@ export function datesIn(text: string, today: Today): WrittenDate[] {
       let y = tail > last && said(tail + 1).length === 4 ? yearAt(tail + 1, m, d, weekday) : null;
       if (y !== null) last = tail + 1;
       else { y = yearAt(last + 1, m, d, weekday); if (y !== null) last++; else if (tail > last && (tail + 1 >= words.length || words[tail + 1]!.edge || !blank(tail + 1))) last = tail; }
-      if (y === "unsure") doubt(i, last);
+      if (y === "unsure") doubt(i, last, [dayOf(m, d, null, weekday), dayOf(m, d, 2000 + words[last]!.number!)]);
       else if (!add(m, d, y, i, last, weekday)) continue;
       i = last;
     }
@@ -269,7 +282,7 @@ export function datesIn(text: string, today: Today): WrittenDate[] {
   return out;
 
   /** Whose is the day after the month at `i`, where another month follows it? "Imelda May 12 June" is the next one's, "Jan 9 Marc Almond" may be either's. */
-  function whoseDay(i: number, day: number): "this" | "next" | "unsure" {
+  function whoseDay(i: number, day: number): "this" | "next" | { or: number } {
     // "mar. 12 janv.", "mar, 12 de enero": a Tuesday, and not March.
     const tuesday = weekdays.has(said(i));
     let next = after(day);
@@ -282,7 +295,7 @@ export function datesIn(text: string, today: Today): WrittenDate[] {
     if (then.edge && (!d.edge || runsOn(next))) return "this";
     if (d.line && !then.edge) return "next";
     if (weekdayBefore(i) !== undefined) return "this";
-    return runsOn(next) || (apart(i) && !d.edge) ? "unsure" : "next";
+    return runsOn(next) || (apart(i) && !d.edge) ? { or: months.get(said(next))! + 1 } : "next";
   }
 
   /** "Thu 4 - Sat 13 Feb", "4, 5 & 6 Feb": it begins on the first, and the month is said only once. */
@@ -301,7 +314,8 @@ export function datesIn(text: string, today: Today): WrittenDate[] {
       if (!apart(k)) {
         // "S Club 7, 9 Jan" is a name and a day. "S Club 7 - 9 Jan" may be that or three days of S Club.
         if (between.includes(",") || words[k + 1]!.edge) break;
-        out.splice(-1, 1, { day: "", from: words[k]!.from, to: end.to, unsure: true });
+        const y = Number(end.day.slice(0, 4)), n = words[k]!.number!;
+        out.splice(-1, 1, { day: "", from: words[k]!.from, to: end.to, unsure: true, days: [...(n < d ? [iso(y, m, n)] : []), end.day] });
         return;
       }
       first = k;

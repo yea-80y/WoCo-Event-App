@@ -1,6 +1,6 @@
 import type { PaymentConfig, CoverFeeRates, PlatformFeeBp } from "./types.js";
 import { PLATFORM_FEE_BP } from "./types.js";
-import { FEATURES, BUYER_FEE_FLOOR_PCT, BUYER_FEE_DEFAULT_PCT, ACCEPTED_COVER_FEE_RATES } from "../features.js";
+import { FEATURES, BUYER_FEE_FLOOR_PCT, BUYER_FEE_DEFAULT_PCT, ACCEPTED_COVER_FEE_RATES, COVER_FEE_RATES, RESALE_BUYER_PAYS_FEE } from "../features.js";
 
 export const CURRENCY_SYMBOLS: Record<string, string> = {
   USD: "$",
@@ -101,6 +101,15 @@ export function coverFeeMinor(subtotalMinor: number, rates: CoverFeeRates): numb
     fee++;
   }
   return fee;
+}
+
+/**
+ * How a resold ticket is priced, for checkout and every page that shows it: the organiser's own
+ * booking fee, or, where they charge none, the one that covers this second sale's fees.
+ */
+export function resalePayment<T extends FeeSettings>(payment: T): T {
+  if (!RESALE_BUYER_PAYS_FEE || payment.feePassedToCustomer === true) return payment;
+  return { ...payment, feePassedToCustomer: true, coverFees: COVER_FEE_RATES };
 }
 
 export interface CardOrderAmounts {

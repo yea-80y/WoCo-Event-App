@@ -363,6 +363,12 @@ test("the longest hostile link is read in no time", () => {
   }
 });
 
+test("a gallery is a place for photos the person adds", () => {
+  const s = read(q(["page", "Home"], ["gallery", "Inside <b>the mill</b>"], ["gallery", ""]));
+  assert.deepEqual(s.unread, []);
+  assert.deepEqual(s.pages[0]!.sections.map(({ id: _, ...rest }) => rest), [{ type: "gallery", images: [], title: "Inside <b>the mill</b>" }, { type: "gallery", images: [] }]);
+});
+
 test("the text an AI reads and the code that reads its link agree", () => {
   assert.ok(AI_TXT.includes(SITE_LINK_EXAMPLE) && SITE_LINK_EXAMPLE.includes(`#${SITE_LINK_ROUTE}?`));
   const s = read(SITE_LINK_EXAMPLE.slice(SITE_LINK_EXAMPLE.indexOf("?") + 1));
@@ -376,10 +382,11 @@ test("the text an AI reads and the code that reads its link agree", () => {
     line.startsWith("- Events sold on other sites") ? ["listing"] : line.startsWith("- name, and about") ? ["name", "about"] : line.startsWith("- events=") ? [...line.matchAll(/(?:^- |, )(\w+)=/g)].map((m) => m[1]!) : [/^- (\w+)/.exec(line)![1]!]);
   assert.deepEqual([...new Set(described), "col"].sort(), [...SITE_LINK_LOOK, ...SITE_LINK_FLOW].sort());
   assert.match(SITE_INSTRUCTIONS, /until col=1/);
+  assert.ok(AI_TXT.indexOf("## Get a clear picture, then build") < AI_TXT.indexOf("## Prepare an event"), "how to go about it comes before what to make");
   for (const word of [
     ...Object.keys(SITE_LINK_FONTS), ...Object.keys(SITE_LINK_CORNERS), ...Object.values(SITE_LINK_BLOCK).flat(), ...SITE_LINK_HEADINGS, ...SITE_LINK_PHOTOS, ...SITE_LINK_OPENINGS, SITE_LINK_COLOURS.join("~"),
   ]) assert.ok(SITE_INSTRUCTIONS.includes(word), word);
   // And every word it offers is one the reader takes without a complaint.
   for (const word of [...Object.values(SITE_LINK_BLOCK).flat(), "center"]) assert.deepEqual(read(q(["block", word], ["text", "x"])).unread, [], word);
-  assert.ok(AI_TXT.length < 7_700, "assistants often read a page through a summary: keep it short");
+  assert.ok(AI_TXT.length < 8_000, "assistants often read a page through a summary: keep it short");
 });

@@ -43,6 +43,7 @@ export let details: typeof import("../../src/lib/event/event-details.js");
 export let saved: typeof import("../../src/lib/event/organiser-saved.js");
 export let service: typeof import("../../src/lib/event/service.js");
 let memoHooks: typeof import("../../src/lib/swarm/display-read-memo.js").__displayReadMemoTestHooks;
+export let rereads: typeof import("../../src/lib/swarm/rereads.js").__rereadsTestHooks;
 let ring: typeof import("../../src/lib/keyring/current-ring.js");
 export let recordEventFeedSigner: typeof import("../../src/lib/event/feed-signer-record.js").recordEventFeedSigner;
 let setStripeAccount: typeof import("../../src/lib/stripe/accounts.js").setStripeAccount;
@@ -118,6 +119,7 @@ before(async () => {
   saved = await import("../../src/lib/event/organiser-saved.js");
   service = await import("../../src/lib/event/service.js");
   memoHooks = (await import("../../src/lib/swarm/display-read-memo.js")).__displayReadMemoTestHooks;
+  rereads = (await import("../../src/lib/swarm/rereads.js")).__rereadsTestHooks;
   ({ recordEventFeedSigner } = await import("../../src/lib/event/feed-signer-record.js"));
   ({ setStripeAccount } = await import("../../src/lib/stripe/accounts.js"));
   ({ rememberWrittenEventsIndex } = await import("../../src/lib/site/events-index.js"));
@@ -132,8 +134,7 @@ beforeEach(() => {
   world.held = null;
   faulty.clear();
   memoHooks.setClock(() => Date.now() + world.ahead);
-  list.__siteEventsListTestHooks.setRereadAfterMs(60 * MIN); // off, but where a test turns it on
-  details.__eventDetailsTestHooks.setRereadAfterMs(60 * MIN);
+  rereads.setWaits(HOUR, [HOUR]); // off, but where a test turns them on
 });
 
 after(async () => {
