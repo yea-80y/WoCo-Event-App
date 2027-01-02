@@ -78,11 +78,14 @@ function startAgain(clean = true): void {
   rules._resetDeskLimitsForTest();
 }
 
-/** Both its files: a change made before the first directory is built goes to the second. */
+const LISTINGS = join(DATA, "event-listing-state.json");
+/** Whole, and nothing listed. A file that is not there is not whole: the next directory puts back what it lacks. */
 function forgetListings(): void {
-  for (const f of ["event-listing-state.json", "event-listing-state.pending.json"]) rmSync(join(DATA, f), { force: true });
+  rmSync(join(DATA, "event-listing-state.pending.json"), { force: true });
+  writeFileSync(LISTINGS, "{}");
   listing.__resetListingStateForTest();
 }
+forgetListings();
 
 let mails: OutboundEmail[] = [];
 beforeEach(() => {
@@ -270,14 +273,26 @@ test("who made which event cannot be read: an account needs a command, an event 
     }
     assert.equal(await putBack(ORG, "account"), 200, `${what}, mended`);
   }
-  startAgain();
-  await hide(report("scam", target("profile", ORG)).id, "scam", ORG, "account");
-  try {
-    writeFileSync(join(DATA, "event-listing-state.json"), "{broken");
-    listing.__resetListingStateForTest();
-    assert.equal(await putBack(ORG, "account"), 403, "the listings");
-  } finally {
-    forgetListings();
+  for (const [what, damage] of [
+    ["the listings", () => writeFileSync(LISTINGS, "{broken")],
+    ["the listings, not there and not restored yet", () => rmSync(LISTINGS)],
+    ["the listings, mended beside what changed meanwhile", () => writeFileSync(join(DATA, "event-listing-state.pending.json"), "{}")],
+  ] as const) {
+    startAgain();
+    await hide(report("scam", target("profile", ORG)).id, "scam", ORG, "account");
+    await hide(report("scam").id);
+    const worst = report("intimate", target("event", EV2));
+    reports.closeReport(worst.id, "me", "nothing-found");
+    try {
+      damage();
+      listing.__resetListingStateForTest();
+      assert.equal(await putBack(ORG, "account"), 403, what);
+      assert.equal(await putBack(), 200, what);
+      assert.equal(reports.sweepClosedReports(opened.leaveItsMark, Date.now() + reports.CLOSED_RETENTION_MS + 60_000), 0, what);
+    } finally {
+      forgetListings();
+    }
+    assert.equal(await putBack(ORG, "account"), 200, `${what}, whole again`);
   }
 });
 

@@ -1,7 +1,7 @@
 /** One report as the person deciding needs it: what was sent, how long is left, and what we know of the page it names. */
 
 import { feedSignerRecordHealth, getRecordedFeedSigner } from "../event/feed-signer-record.js";
-import { getListingSeed, listingStateHealth } from "../event/listing-state.js";
+import { getListingSeed, listingStateHealth, needsRestoreFromSnapshot } from "../event/listing-state.js";
 import { siteOwnerRefusal } from "../site/site-owner-rule.js";
 import { allNameTargets } from "../sub-ens/name-targets.js";
 import { canonicalId, getTakedown, listTakedowns, recordTakedown, takedownsHealth, type TakedownKind, type TakedownRow } from "../takedown/store.js";
@@ -54,8 +54,8 @@ export function hiddenBy(): (t: StoredReport["target"]) => TakedownRow | null {
   };
 }
 
-/** False: a record of who made which event cannot be read, so "not this account's" would be a guess. */
-const makersKnown = (): boolean => feedSignerRecordHealth().ok && listingStateHealth().ok;
+/** False: a record of who made which event cannot be read or is not whole yet, so "not this account's" would be a guess. */
+const makersKnown = (): boolean => feedSignerRecordHealth().ok && listingStateHealth().ok && !needsRestoreFromSnapshot();
 
 /** A child or a private image: rank 0 and 1. */
 const isWorst = (rank: number): boolean => rank < 2;
