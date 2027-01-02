@@ -1,5 +1,5 @@
 import { AccountKeysChangedError, AccountKeysUnavailableError, assertCurrentKeys } from "../lib/keyring/event-keys.js";
-import { eventRefusal, eventVerdict, listRefusal, siteRefusal, siteVerdict } from "../lib/takedown/gate.js";
+import { eventRefusal, listRefusal, siteRefusal, siteVerdict } from "../lib/takedown/gate.js";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { FeedIndex, Topic, Reference } from "@ethersphere/bee-js";
@@ -36,6 +36,7 @@ import {
   decodeJsonFeed,
   resolveFeedNextIndex,
 } from "../lib/swarm/feeds.js";
+import { invalidateContentFeedVersion } from "../lib/swarm/soc-upload.js";
 import {
   getBee,
   getPlatformSigner,
@@ -57,7 +58,7 @@ const FREE_HOSTING_QUOTA_BYTES = Number(process.env.FREE_HOSTING_QUOTA_BYTES) ||
 import { registerEthernaOffer } from "../lib/etherna/upload.js";
 import { writeEthernaFeedUpdate } from "../lib/etherna/soc-send.js";
 import { feedIndexUnavailableBody, isStorageBusy, storageBusyBody, STORAGE_BUSY_RETRY_AFTER_HEADER } from "../lib/swarm/storage-busy.js";
-import { beginDeploy, CLIENT_POINTER_HOLD_MS, DEPLOY_IN_PROGRESS_CODE, DEPLOY_IN_PROGRESS_MESSAGE } from "../lib/site/deploy-guard.js";
+import { beginDeploy, DEPLOY_IN_PROGRESS_CODE, DEPLOY_IN_PROGRESS_MESSAGE, nextIndexOf, type FeedUpdate } from "../lib/site/deploy-guard.js";
 import {
   eachSiteImage,
   safeSwarmRef,
@@ -70,7 +71,7 @@ import {
   parseSiteEventCopies,
   validateLabel,
 } from "@woco/shared";
-import type { Site, SitePointer, SiteEventsIndex, SiteEventEntry, SiteDirectoryEntry, ContactFormSection, EventFeed, EventDirectoryEntry, Hex0x } from "@woco/shared";
+import type { Site, SitePointer, SiteEventsIndex, SiteEventEntry, SiteDirectoryEntry, ContactFormSection, EventDirectoryEntry, Hex0x } from "@woco/shared";
 import { getFromAddress } from "../lib/email/client.js";
 import { sendEmail } from "../lib/email/send.js";
 import { uploadToBytes } from "../lib/swarm/bytes.js";
@@ -80,9 +81,11 @@ import { publisherOf, recordNameTarget } from "../lib/sub-ens/name-targets.js";
 import { BEE_CALL_TIMEOUT_MS, withTimeout } from "../lib/swarm/upload-queue.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { companyFooterHtml } from "../lib/email/company-footer.js";
-import { readSiteEventsList, siteEventsChanged } from "../lib/site/site-events-list.js";
+import { readSiteEventsList, siteEventsChanged, withoutHidden } from "../lib/site/site-events-list.js";
 import { freshWrittenEventsIndex, readEventsIndexForWrite, rememberWrittenEventsIndex, withEventsIndexLock } from "../lib/site/events-index.js";
 import { siteEventAnswers, siteEventsRefusal } from "../lib/site/site-event-copies.js";
+import { NOT_YET, siteWords } from "../lib/site/page-words.js";
+import { pagesBehind } from "../lib/site/pages-behind.js";
 import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
 import { SWARM_CHUNK_MAX_BYTES, readCapped } from "../lib/http/read-capped.js";
 
@@ -90,6 +93,10 @@ const sitesRouter = new Hono();
 
 /** What an app from before browser-built sites sees (#1032 slice 4). */
 const CLIENT_BUILD_REQUIRED_MESSAGE = "This version of the app can no longer publish websites - reload the page to update it, then publish again.";
+
+const SETTINGS_CHANGED_CODE = "SITE_SETTINGS_CHANGED";
+const SETTINGS_CHANGED_MESSAGE =
+  "Another version of this website was saved while this one was being published, in another tab or on another device. Publish again to use this one, or reload to see the other.";
 
 /** The kit a deploy builds against: the held release's, for the deploy's store. */
 async function liveRuntimeKit(store: SiteRuntimeStore): Promise<SiteRuntimeKit | null> {
@@ -617,6 +624,20 @@ sitesRouter.get("/mine", requireAuthEvenIfBlocked, async (c) => {
 });
 
 // ---------------------------------------------------------------------------
+// GET /api/sites/mine/behind — the caller's published pages, websites and single
+// events, whose files no longer say what their events say (auth). The app asks
+// after every change, and publishes those again.
+// ---------------------------------------------------------------------------
+const behindLimiter = new SlidingWindowLimiter([{ limit: 20, windowMs: 60_000 }, { limit: 200, windowMs: 3_600_000 }]);
+
+sitesRouter.get("/mine/behind", requireAuth, async (c) => {
+  const parentAddress = (c.get("parentAddress") as string).toLowerCase();
+  if (!behindLimiter.allow(parentAddress)) return c.json({ ok: false, error: "Too many tries - wait a minute, then try again" }, 429);
+  c.header("Cache-Control", "private, no-store");
+  return c.json({ ok: true, data: await pagesBehind(parentAddress) });
+});
+
+// ---------------------------------------------------------------------------
 // GET /api/sites/:id — read site config (public)
 // ---------------------------------------------------------------------------
 
@@ -733,21 +754,6 @@ sitesRouter.get("/:id/events", async (c) => {
 /** Visitors' browsers. Short, so an organiser's add shows on a reload within a
  *  minute as the builder promises; the kept list (site-events-list.ts) still shields Swarm. */
 const SITE_EVENTS_FULL_CACHE_CONTROL = "public, max-age=30, stale-while-revalidate=60";
-
-/**
- * A cancelled event leaves every site's listing (#644). Applied on each
- * response, cached or fresh, so a cancellation needs no cache bust here; the
- * Cloudflare edge copy can still be up to its stale-while-revalidate window
- * old, and the buy button behind it refuses regardless (claim-status).
- */
-export function withoutHidden(data: { index: SiteEventsIndex; events: EventFeed[] }) {
-  // One removed by WoCo leaves the same way, and one nobody can vouch for just now is not shown.
-  const open = (eventId: string) => cancellationGate(eventId) !== "cancelled" && eventVerdict(eventId) === "open";
-  return {
-    index: { ...data.index, events: data.index.events.filter((e) => open(e.eventId)) },
-    events: data.events.filter((e) => open(e.eventId)),
-  };
-}
 
 // GET /api/sites/:id/events-full — events index + full event details in one call (public)
 // Reduces N+1 client round trips to a single request. Server fans out to Swarm in parallel.
@@ -976,11 +982,11 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
   const removed = siteRefusal(siteId, parentAddress);
   if (removed) return c.json(removed.body, removed.status);
 
-  let endDeploy: ((holdMs?: number) => void) | null = null;
-  let holdAfterMs = 0;
+  let endDeploy: ReturnType<typeof beginDeploy> = null;
+  let toSign: FeedUpdate | undefined;
 
   try {
-    const body = await c.req.json() as { apiUrl: string; gatewayUrl?: string; wocoAppUrl?: string; site?: Site; clientFeed?: boolean; collection?: unknown; pagePaths?: boolean; eventPaths?: boolean; siteEvents?: unknown };
+    const body = await c.req.json() as { apiUrl: string; gatewayUrl?: string; wocoAppUrl?: string; site?: Site; clientFeed?: boolean; collection?: unknown; pagePaths?: boolean; eventPaths?: boolean; siteEvents?: unknown; settingsVersion?: unknown };
     if (!body.apiUrl) return c.json({ ok: false, error: "apiUrl required" }, 400);
 
     // All three are free-form in the request body and all three are load-bearing
@@ -1020,6 +1026,14 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
     // ownership is settled, so a caller who isn't the owner can never hold it.
     endDeploy = beginDeploy(`site:${siteId}`);
     if (!endDeploy) return c.json({ ok: false, error: DEPLOY_IN_PROGRESS_MESSAGE, code: DEPLOY_IN_PROGRESS_CODE }, 409);
+
+    // Built from settings older than those there now: storing it would put back a design that was
+    // replaced since, in another tab or on another device. Newer than this server knew of: it looks
+    // again for the next one to ask, or that one could still be the older. An app from before says nothing.
+    if (published.status === "found" && published.siteFeedSigner && published.version !== undefined && typeof body.settingsVersion === "number") {
+      if (body.settingsVersion < published.version) return c.json({ ok: false, error: SETTINGS_CHANGED_MESSAGE, code: SETTINGS_CHANGED_CODE }, 409);
+      if (body.settingsVersion > published.version) invalidateContentFeedVersion(published.siteFeedSigner, siteConfigTopic(siteId));
+    }
 
     // Every site is built in the browser on the shared runtime release (#1032);
     // this server only checks that build. An app from before that sends none.
@@ -1125,7 +1139,8 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
     const feedOwnerHex = (feedOwnerSigner ?? owner.toHex()).replace(/^0x/, "").toLowerCase();
     let pointer: PointerPlan;
     try {
-      pointer = { rail: target === "etherna" ? "etherna" : "woco", nextIndex: await resolveFeedNextIndex(topic, feedOwnerHex, target === "etherna" ? "etherna" : "woco") };
+      const rail = target === "etherna" ? "etherna" : "woco";
+      pointer = { rail, nextIndex: nextIndexOf({ owner: feedOwnerHex, topic: topicString }, await resolveFeedNextIndex(topic, feedOwnerHex, rail)) };
     } catch (err) {
       if (isStorageBusy(err)) throw err;
       console.warn(`[sites/deploy] ${siteId}: pointer index undecidable, refused: ${(err as Error)?.message ?? err}`);
@@ -1137,7 +1152,7 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
     // Etherna each goes through the one save layer: with the failover on, what
     // Etherna cannot take is stamped on WoCo and moved back to this owner's batch.
     const store = deployStore(selection, { parent: parentAddress });
-    const { rootLanded } = await uploadSiteObjects(store, collection);
+    const { rootLanded } = await uploadSiteObjects(store, collection, { page: `site:${siteId}`, batchId, target });
     const contentHash = collection.root;
     // Bounded and non-fatal: the site is stored; a missing offer only delays
     // anonymous Etherna reads. A root on WoCo is offered when it moves back.
@@ -1172,9 +1187,9 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
       // routes to the same Etherna user batch, and fails over like any relay).
       // The update carries the root node the server just admitted, never a read.
       feedManifestHash = ethernaManifest;
-      holdAfterMs = CLIENT_POINTER_HOLD_MS;
+      toSign = { owner: feedOwnerHex, topic: topicString, index: Number(pointer.nextIndex) };
       multisiteFeed = {
-        nextIndex: Number(pointer.nextIndex),
+        nextIndex: toSign.index,
         rootChunkPayloadB64: Buffer.from(collection.rootNode).toString("base64"),
       };
     } else if (feedOwnerSigner && pointer.rail === "woco") {
@@ -1199,9 +1214,9 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
       });
       if (chunkRes.ok) {
         const chunkBytes = await readCapped(chunkRes, SWARM_CHUNK_MAX_BYTES, "root chunk");
-        holdAfterMs = CLIENT_POINTER_HOLD_MS;
-      multisiteFeed = {
-          nextIndex: Number(pointer.nextIndex),
+        toSign = { owner: feedOwnerHex, topic: topicString, index: Number(pointer.nextIndex) };
+        multisiteFeed = {
+          nextIndex: toSign.index,
           rootChunkPayloadB64: Buffer.from(chunkBytes.subarray(8)).toString("base64"),
         };
       } else {
@@ -1277,7 +1292,11 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
     // Not recorded = the name still shows the previous build, so the response says so.
     let nameRecorded = true;
     if (feedManifestHash) {
-      nameRecorded = recordNameTarget(feedManifestHash, { kind: "site", id: siteId, owner: parentAddress, latestRef: contentHash });
+      const said = events && siteWords(site, events);
+      // A page its owner's signature moves is not there yet, also when there was nothing to give them to sign.
+      const words = said && feedOwnerSigner ? NOT_YET : said;
+      if (said && toSign) toSign.build = { manifest: feedManifestHash, latestRef: contentHash, words: said, dest: pointer.rail };
+      nameRecorded = recordNameTarget(feedManifestHash, { kind: "site", id: siteId, owner: parentAddress, latestRef: contentHash, words });
     }
 
     // Etherna gates anonymous reads behind an OFFER. The content chunk is offered at
@@ -1378,7 +1397,7 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
     console.error("[sites/deploy]", e);
     return c.json({ ok: false, error: e instanceof Error ? e.message : "Deploy failed" }, 500);
   } finally {
-    endDeploy?.(holdAfterMs);
+    endDeploy?.(toSign);
   }
 });
 

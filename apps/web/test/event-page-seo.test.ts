@@ -20,7 +20,7 @@ const read = (p: string) => readFileSync(SRC + p, "utf-8");
 const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/<!--[\s\S]*?-->/g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
 
 test("the app asks for the head it renders (head=2, details=1): an app that does not ask never gets one", () => {
-  assert.match(code(read("lib/api/sites.ts")), /\/page-config\?apiUrl=\$\{encodeURIComponent\(opts\.apiUrl\)\}&head=2&details=1`/);
+  assert.match(code(read("lib/api/sites.ts")), /\/page-config\?apiUrl=\$\{encodeURIComponent\(opts\.apiUrl\)\}&head=2&details=1\$\{opts\.background \? "&sure=1" : ""\}`/);
 });
 
 test("a single-event page states its baked canonical as the Event's url, or none - never the URL it is read through", () => {

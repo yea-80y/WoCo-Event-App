@@ -663,6 +663,11 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     something illegal nobody looks at, and for a private sexual image a missed 48-hour legal limit. Unreadable = never overwritten,
     `/api/health` `contentReports` alarms; also red when one waits past its time (24 h, 7 days for the rest) or was not emailed to us.
     Decide with `/api/ops/content-reports`. Closed ones are deleted after 12 months)
+  nca-reports/ (per report about a child: the National Crime Agency's number for ours, or why none was sent. Kept 5 years, long after the
+    report itself. Written before that report may close. Losing it loses what the law has us keep. Unreadable = never overwritten,
+    that report cannot be closed, `/api/health` `ncaReports` alarms)
+  desk-trail.json (the last thousand changes made at the safety desk (`lib/desk/`), each emailed to support@ within a minute: the only sign
+    of a stolen sign-in. Losing it loses the list, never a decision. Unreadable = never overwritten, the emails still go, `/api/health` `desk` alarms)
   event-listing-state.json (#37 global-directory overlay) — if lost or unreadable the listing is
   incomplete, and the builder restores a row for each event of the last snapshot that has none
   (directory-snapshot.ts) rather than publishing a directory without them; that only recovers
@@ -731,7 +736,9 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     event-page name, or a custom domain, may show - the CCIP gateway's WoCo-built rule never signs the holder's
     pointer, and a domain never serves a hash from its bind request (`lib/domains/deploy-record.ts`). Losing it
     fails SAFE: every such name shows the app and every custom domain shows nothing until republished.
-    Unreadable = never overwritten, same, `/api/health` `nameTargets` alarm)
+    Unreadable = never overwritten, same, `/api/health` `nameTargets` alarm. `words` = a mark of what the page's files
+    say of its events, which tells the organiser app what to publish again (`lib/site/pages-behind.ts`): lost, that
+    page waits for a publish by hand. A build from before it drops `words` on its next write)
   domains.json (custom domains; also who last held each disconnected name and the open TXT-proof claims. Losing
     it disconnects every domain AND forgets the holders: a record left pointing here could then be claimed by
     any verified organiser without the proof (`lib/domains/proof.ts`). Restore it before anyone reconnects.

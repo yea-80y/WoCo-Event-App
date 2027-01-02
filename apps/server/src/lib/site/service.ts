@@ -57,7 +57,8 @@ export interface ResolvedSite {
  * #154, #155, #170 and #171.
  */
 export type SiteConfigRead =
-  | { status: "found"; site: Site; siteFeedSigner?: Hex0x }
+  /** `version`: of the settings in their owner's own feed, by the last look at it (soc-upload.ts keeps it 30 s). */
+  | { status: "found"; site: Site; siteFeedSigner?: Hex0x; version?: number }
   | { status: "absent" }
   | {
       status: "unavailable";
@@ -170,7 +171,7 @@ export async function resolveSiteConfig(
     if (!ownerIsEstablishable(site)) {
       return { status: "unavailable", reason: "pointer carries no usable ownerAddress" };
     }
-    return { status: "found", site, siteFeedSigner: (ringSigner ?? head.siteFeedSigner) as Hex0x };
+    return { status: "found", site, siteFeedSigner: (ringSigner ?? head.siteFeedSigner) as Hex0x, version: payload.version };
   }
 
   // Legacy platform-written site. The payload decoded and is not a pointer, but

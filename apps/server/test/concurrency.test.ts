@@ -9,7 +9,25 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mapWithConcurrency, SLOT_READ_CONCURRENCY } from "../src/lib/util/concurrency.js";
+import { createKeyedQueue, mapWithConcurrency, SLOT_READ_CONCURRENCY } from "../src/lib/util/concurrency.js";
+
+test("a keyed queue runs one at a time under a key, others beside it, and a failure stops nothing", async () => {
+  const queue = createKeyedQueue();
+  const log: string[] = [];
+  const job = (name: string, fail = false) => async () => {
+    log.push(`${name} starts`);
+    await tick();
+    log.push(`${name} ends`);
+    if (fail) throw new Error(name);
+    return name;
+  };
+  const got = await Promise.allSettled([queue("a", job("a1", true)), queue("a", job("a2")), queue("b", job("b1"))]);
+  assert.deepEqual(got.map((r) => (r.status === "fulfilled" ? r.value : (r.reason as Error).message)), ["a1", "a2", "b1"]);
+  assert.equal(got[0]!.status, "rejected");
+  assert.ok(log.indexOf("a2 starts") > log.indexOf("a1 ends"), log.join());
+  assert.ok(log.indexOf("b1 starts") < log.indexOf("a1 ends"), log.join());
+  assert.equal(await queue("a", job("a3")), "a3");
+});
 
 /** Runs `fn` while tracking how many calls are in flight at once. */
 function tracking<T, R>(fn: (item: T, index: number) => Promise<R>) {
