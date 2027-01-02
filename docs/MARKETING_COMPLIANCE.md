@@ -282,6 +282,12 @@ packages/shared/src/marketing/types.ts        # MarketingContact, list payload, 
 packages/shared/src/crypto/compress.ts        # gzip over CompressionStream (no deps)
 ```
 
+## Emails written in a link
+
+An organiser's own AI can write an email as a link (docs/AI_LINKS.md). It only fills in the composer: who gets it, the
+unsubscribe line, the address and the send gates are the same as for one written by hand, and the link's author never sees the
+list. What is being written is kept in that browser until it is sent, and nowhere else.
+
 ## Gotchas
 
 **The production `RESEND_API_KEY` is send-only** (`restricted_api_key`, verified against the

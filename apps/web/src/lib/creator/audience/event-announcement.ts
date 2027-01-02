@@ -73,7 +73,7 @@ function messageHtml(message: string): string {
     .filter(Boolean)
     .map(
       (p) =>
-        `<p style="margin:0 0 14px;color:${MUTED};font-size:15px;line-height:1.65">${p.replace(/\n/g, "<br />")}</p>`,
+        `<p style="margin:0 0 14px;color:${MUTED};font-size:15px;line-height:1.65;overflow-wrap:anywhere;word-break:break-word">${p.replace(/\n/g, "<br />")}</p>`,
     )
     .join("");
 }
@@ -180,7 +180,7 @@ ${messageHtml(message)}
 <a href="${href}" style="display:inline-block;padding:14px 30px;color:${INK};font-family:${FONT};font-size:15px;font-weight:700;text-decoration:none;border-radius:12px;">Get tickets</a>
 </td></tr>
 </table>
-<p style="margin:14px 0 0;color:#6c6d7c;font-size:12px;line-height:1.5;">Or open <a href="${href}" style="color:#6c6d7c;">${href}</a></p>
+<p style="margin:14px 0 0;color:#6c6d7c;font-size:12px;line-height:1.5;overflow-wrap:anywhere;word-break:break-word;">Or open <a href="${href}" style="color:#6c6d7c;">${href}</a></p>
 </td></tr>`, preview);
 }
 

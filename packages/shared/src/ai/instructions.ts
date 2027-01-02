@@ -20,6 +20,9 @@ import {
 
 export const APP_URL = "https://woco.eth.limo";
 
+/** What to read to write an email to their contacts (`email-instructions.ts`). */
+export const EMAIL_HELP_URL = `${APP_URL}/email.txt`;
+
 /** What to read when somebody is stuck on their passkey (`passkey-help.ts`). */
 export const PASSKEY_HELP_URL = `${APP_URL}/passkey.txt`;
 
@@ -39,7 +42,7 @@ export const EVENT_INSTRUCTIONS = `## Prepare an event
 
 You need: its name, day and times, venue, each ticket with its price and number, and what to say about it. They add the photo in WoCo.
 
-The link is ${APP_URL}/#${EVENT_LINK_ROUTE}? followed by these fields, joined with & and with every value percent-encoded (encodeURIComponent, brackets as %28 %29):
+The link is ${APP_URL}/#${EVENT_LINK_ROUTE}? followed by these fields, joined with & and with every value percent-encoded (encodeURIComponent, with ( ) + as %28 %29 %2B):
 - title (required, up to ${EVENT_LINK_LIMITS.title} characters)
 - tagline (optional, one line, up to ${EVENT_LINK_LIMITS.tagline} characters)
 - description (optional, plain text, up to 1500 characters)
@@ -81,7 +84,7 @@ export const SITE_INSTRUCTIONS = `## Design a website
 
 You need: what it is for, the pages and what each should say, and the look they like. They add the logo and photos in WoCo, so never ask for the files. Your plan is the pages, a line on each.
 
-The link is ${APP_URL}/#${SITE_LINK_ROUTE}? followed by fields in the order they appear on the page, joined with & and with every value percent-encoded (encodeURIComponent, brackets as %28 %29). ~ separates the parts of a value, so never use it in the words themselves.
+The link is ${APP_URL}/#${SITE_LINK_ROUTE}? followed by fields in the order they appear on the page, joined with & and with every value percent-encoded (encodeURIComponent, with ( ) + as %28 %29 %2B). ~ separates the parts of a value, so never use it in the words themselves.
 
 First, once each:
 - name, and about (one sentence for search results)
@@ -137,6 +140,10 @@ A change is a new link: it opens as a new one, without what they changed in the 
 
 ${EVENT_INSTRUCTIONS}
 ${SITE_INSTRUCTIONS}
+## Email their customers
+
+To write an email to the people on their contact list, such as news of an event they published, read ${EMAIL_HELP_URL}
+
 ## What you cannot do
 
 You cannot publish anything, sign in, set up payments or buy tickets for someone. To find events, send them to ${APP_URL}/#/discover

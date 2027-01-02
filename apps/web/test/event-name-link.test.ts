@@ -66,7 +66,9 @@ test("no feed signer, or an unreadable chunk, falls back (null) rather than gues
 test("an announcement is sent only once the event's own name has been looked for", () => {
   const src = readFileSync(new URL("../src/lib/creator/audience/MarketingComposer.svelte", import.meta.url), "utf8");
   assert.match(src, /await sendMarketingTest\(.*, await htmlToSend\(\), to\)/, "a test email");
-  assert.match(src, /htmlBody: await htmlToSend\(\)/, "the broadcast");
+  const going = src.indexOf('const htmlBody = resumeOf ? "" : await htmlToSend();');
+  assert.ok(going > 0 && going < src.indexOf("await startBroadcast("), "the broadcast");
+  assert.match(src, /subject: subject\.trim\(\), htmlBody \}/, "and what was made is what goes");
   const send = src.slice(src.indexOf("async function htmlToSend"), src.indexOf("function buildHtml(): string"));
   assert.ok(send.indexOf("await nameByEvent.get(ev.eventId)") > 0 && send.indexOf("await nameByEvent.get(ev.eventId)") < send.indexOf("eventLink = {"));
   assert.ok(send.indexOf("eventLink = {") < send.indexOf("return buildHtml();"));
