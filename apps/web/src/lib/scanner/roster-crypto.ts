@@ -37,7 +37,7 @@ async function importKey(passSecretB64url: string, usage: KeyUsage): Promise<Cry
   }
 }
 
-/** The ticket, a name and an email; anything else on an entry is dropped. */
+/** The ticket and its code, a name and an email; anything else on an entry is dropped. */
 export function pickRosterEntries(list: unknown): RosterEntry[] {
   if (!Array.isArray(list)) return [];
   const out: RosterEntry[] = [];
@@ -49,6 +49,7 @@ export function pickRosterEntries(list: unknown): RosterEntry[] {
       edition: e.edition as number,
       ...(typeof e.name === "string" && e.name ? { name: e.name } : {}),
       ...(typeof e.email === "string" && e.email ? { email: e.email } : {}),
+      ...(typeof e.owner === "string" && e.owner ? { owner: e.owner.toLowerCase() } : {}),
     });
   }
   return out;

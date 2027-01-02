@@ -4,7 +4,8 @@
  *
  * Admission depends on the pass's door mode (#641):
  * - "single": this is the only device that can use the pass (the server binds it
- *   at provisioning), so it admits from its own set and works fully offline.
+ *   at provisioning), so it admits from its own set and works offline - once the
+ *   event's tickets can no longer be resold; until then it asks, as "several" does.
  * - "several": every admission is claimed at the server first - first scan
  *   anywhere wins - and a scan that cannot be confirmed does not admit.
  * A ticket is never admitted twice; "couldn't confirm" is the price of that.
@@ -31,7 +32,7 @@ import { decryptRoster, pickRosterEntries } from "./roster-crypto.js";
 import { doorSeat, verifyTicket, type DoorSeat } from "./verify.js";
 import type { TicketSeat } from "@woco/shared/seating/ticket-seat";
 import { claimAdmission, newClaimId, type ClaimAnswer } from "./claim.js";
-import { admit, doorModeOf, EVENT_CHANGED_MESSAGE, heldKey, letInAs, ticketsIn, withConfirmed, type Admission } from "./admission.js";
+import { admit, doorModeOf, EVENT_CHANGED_MESSAGE, heldKey, letInAs, listStateOf, mustAsk, NOT_THEIRS_MESSAGE, ticketsIn, withConfirmed, type Admission } from "./admission.js";
 import {
   MISS_RECHECK_MS,
   onPackMiss,
@@ -150,6 +151,8 @@ class ScannerStore {
   private notFoundSince = new Map<string, number>();
   /** ticketKey → when a pack was fetched because that ticket was missing from it. */
   private rechecked = new Map<string, number>();
+  /** Claims that were answered: storage may still hold one as pending if it could not be cleared. */
+  private answered = new Set<string>();
   private scanning = false;
   private syncingOthers = false;
   private listening = false;
@@ -166,8 +169,12 @@ class ScannerStore {
 
   totalCapacity = $derived(this.pack?.series.reduce((n, s) => n + s.totalSupply, 0) ?? 0);
   /** The door's list: the organiser's roster, then later sales; an erased ticket shows nothing. */
-  attendees = $derived(mergeDoorRoster(this.roster, this.doorEntries));
+  attendees = $derived(mergeDoorRoster(this.roster, this.doorEntries, (t) => this.listOwner(t.seriesId, t.edition)?.toLowerCase()));
   doorMode = $derived<DoorMode>(doorModeOf(this.pack));
+  /** Kept by the refresh tick, for what the screen says about the time. */
+  now = $state(Date.now());
+  /** Whether this phone can work with no signal; null on a shared door, which never does. */
+  listState = $derived(this.pack && this.doorMode === "single" ? listStateOf(this.pack, this.now) : null);
   checkedInCount = $derived(ticketsIn(this.checkins));
 
   /**
@@ -257,6 +264,7 @@ class ScannerStore {
     await db.touchPass(eventId, now);
     this.pass = { ...pass, lastUsedAt: now };
     this.pack = pack;
+    this.now = now;
     // Only the door's keys, even from a roster stored before it was cut down to them.
     this.roster = pickRosterEntries(await db.getRoster(eventId));
     this.doorEntries = restoreDoorEntries(await db.getDoorEntries(eventId), passJti(pass));
@@ -432,6 +440,8 @@ class ScannerStore {
     // verified would admit the ticket there.
     const pass = this.pass;
     let verdict = await verifyTicket(raw, pack);
+    /** The list `verdict` is by. */
+    let by = pack;
     const missing = ticketNewerThanPack(verdict);
     if (missing) {
       const outcome = await resolveMiss(verdict, {
@@ -439,8 +449,9 @@ class ScannerStore {
         firstSeen: this.notFoundSince,
         now: Date.now,
         recheck: () => this.recheckMissing(missing.seriesId, missing.edition),
-        reverify: () => verifyTicket(raw, this.pack ?? pack),
+        reverify: () => verifyTicket(raw, (by = this.pack ?? pack)),
         packAsOf: () => this.packAsOf,
+        mayHaveMoved: mustAsk(pack, missing, Date.now()) !== null,
       });
       if (outcome.kind === "cant-confirm") return { kind: "cant-confirm", message: outcome.message, edition: missing.edition };
       verdict = outcome.verdict;
@@ -473,7 +484,7 @@ class ScannerStore {
     const attendee = this.findAttendee(ticket.seriesId, ticket.edition);
     const base = { seriesName: verdict.seriesName, edition: ticket.edition, attendee, ...("seat" in verdict ? { seat: verdict.seat } : {}) };
 
-    const answer = await this.admitTicket(ticket.seriesId, ticket.edition, "scan", verdict.owner);
+    const answer = await this.admitTicket(by, ticket.seriesId, ticket.edition, "scan", verdict.owner);
     if (answer.kind === "admitted") return { kind: "checked-in", strength: verdict.strength, ...base };
     if (answer.kind === "already-in") return { kind: "duplicate", record: answer.record, ...base };
     return { kind: "cant-confirm", message: answer.message, ...base };
@@ -483,16 +494,22 @@ class ScannerStore {
    * Roster-list check-in — no QR involved, so no signature to verify. A
    * refunded ticket is refused here as at the camera (the roster can predate
    * the refund); the roster offers no button for one, this is the backstop.
+   * It is for the person named: under the code the ticket had when it was theirs,
+   * never whichever it has now.
    */
-  async manualCheckin(seriesId: string, edition: number): Promise<ManualCheckinResult> {
+  async manualCheckin({ seriesId, edition, owner }: Pick<RosterEntry, "seriesId" | "edition" | "owner">): Promise<ManualCheckinResult> {
+    const pack = this.pack;
+    if (!pack) return { kind: "cant-confirm", message: "Scanner not provisioned" };
     if (this.isRefunded(seriesId, edition)) return { kind: "refunded" };
     // The same seat rule as the camera: no QR here, but the seat still decides.
     const place = this.seatOf(seriesId, edition);
     if (place?.kind === "no-seat") return { kind: "no-seat" };
     if (place?.kind === "unread") return { kind: "cant-confirm", message: place.reason };
     this.lastScanAt = Date.now();
-    const owner = this.listOwner(seriesId, edition);
-    const answer = await this.admitTicket(seriesId, edition, "manual", owner);
+    const now = this.listOwner(seriesId, edition)?.toLowerCase();
+    // Nothing to compare: no matter where no ticket can be sold on, and the server's to know at a shared door.
+    if (owner && now ? owner !== now : pack.askFor !== undefined) return { kind: "cant-confirm", message: NOT_THEIRS_MESSAGE };
+    const answer = await this.admitTicket(pack, seriesId, edition, "manual", owner);
     if (answer.kind === "admitted") return { kind: "checked-in" };
     if (answer.kind === "already-in") return { kind: "duplicate", record: answer.record };
     return answer;
@@ -920,23 +937,34 @@ class ScannerStore {
   }
 
   /** The door's decision for a genuine, unrefunded ticket - rules in `admission.ts`. */
-  /** `owner`: the address the QR was checked against. Never re-read from the pack here: it may have been refreshed since. */
-  private admitTicket(seriesId: string, edition: number, method: "scan" | "manual", owner?: string): Promise<Admission> {
+  /** `owner`, `pack`: the address the QR was checked against, and the list it came from. Never this.pack: it may have been refreshed since. */
+  private admitTicket(pack: CheckinPack, seriesId: string, edition: number, method: "scan" | "manual", owner?: string): Promise<Admission> {
     // Built and handed over with no await in between, so `claimInFlight` is
     // still true-to-now when `claimAtServer` raises the flag.
     return admit({
-      mode: this.doorMode,
+      ask: mustAsk(pack, { seriesId, edition }, Date.now()),
       passDead: this.passDead,
       online: this.online,
       claimInFlight: this.claiming,
       known: this.isCheckedIn(seriesId, edition, owner),
+      unanswered: (known) => this.takeUnanswered(known),
       markLocally: () => this.mark(seriesId, edition, method, owner),
       claimAtServer: () => this.claimAtServer(seriesId, edition, method, owner),
     });
   }
 
   /**
-   * Ask the server to admit a ticket ("several" passes). The claimId is kept
+   * The server recorded this phone's claim, the answer was lost, and the next sync brought the record back
+   * before the ticket was scanned again. Nobody has been let in on it yet.
+   */
+  private async takeUnanswered(r: CheckinRecord): Promise<boolean> {
+    const eventId = this.pass?.eventId;
+    if (!eventId || !r.claimId || r.deviceId !== this.deviceId || this.claiming || this.answered.has(r.claimId)) return false;
+    return db.takePendingClaimId(eventId, r.seriesId, r.edition, r.claimId);
+  }
+
+  /**
+   * Ask the server to admit a ticket ("several" passes, and tickets that could have a new holder). The claimId is kept
    * until an answer arrives, so a re-scan after a lost response retries the SAME
    * attempt and is admitted, not turned away as "already in" by its own claim.
    *
@@ -978,6 +1006,7 @@ class ScannerStore {
       // Final either way. Into memory first, before anything can yield; then the
       // pending claimId goes BEFORE the record is written, because a stale claimId
       // is the only thing that could replay this admission.
+      this.answered.add(claimId);
       const next = withConfirmed(this.checkins, heldKey(answer.record), answer.record, pass.token, this.pass?.token);
       if (next) this.checkins = next;
       try {
@@ -1040,6 +1069,7 @@ class ScannerStore {
     // ended and been cleaned up, its roster must not come back.
     if (pass) await db.putPackUnderPass(pass.token, pack);
     this.pack = pack;
+    this.now = Date.now();
 
     if (pack.roster && pass) {
       try {
@@ -1076,6 +1106,7 @@ class ScannerStore {
     if (!this.syncTimer) this.syncTimer = setInterval(() => void this.sync(), SYNC_INTERVAL_MS);
     if (!this.refreshTimer) {
       this.refreshTimer = setInterval(() => {
+        this.now = Date.now();
         void this.cleanUpEndedEvents();
         this.maybeAutoRefresh(PACK_REFRESH_MS);
       }, REFRESH_TICK_MS);

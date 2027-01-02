@@ -186,6 +186,8 @@ export interface RosterEntry {
   email?: string;
   /** "sale": from a door entry, so `name` is the name on the card, not an order answer. */
   source?: "sale";
+  /** The code the ticket had when this was this person's, lowercase. Another by now = it is somebody else's ticket. */
+  owner?: string;
 }
 
 /** A door entry once opened: what one sale tells the door, sealed at fulfilment. */
@@ -196,6 +198,8 @@ export interface DoorEntryPlaintext {
   email?: string;
   /** The name Stripe holds for the card - the payer's, not necessarily the attendee's. */
   buyerName?: string;
+  /** As `RosterEntry.owner`. */
+  owner?: string;
 }
 
 /** One line of an event's door entries log. A removal (an erased order) is final. */

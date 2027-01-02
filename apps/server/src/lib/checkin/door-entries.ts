@@ -165,6 +165,13 @@ export function issueWithNewDoorEntries<T>(eventId: string, jti: string, doorKey
   }
 }
 
+/** `owner`: the ticket's code while it is this person's. The phone drops the name once the ticket has another. */
+export interface DoorEntryTicket {
+  seriesId: string;
+  edition: number;
+  owner?: string;
+}
+
 /**
  * Seal one sale's tickets for the door. Never throws - the door list is a convenience,
  * never the sale - and checks only local state: a current, unexpired pass with a
@@ -173,7 +180,7 @@ export function issueWithNewDoorEntries<T>(eventId: string, jti: string, doorKey
  */
 export async function sealDoorEntries(
   eventId: string,
-  tickets: Array<{ seriesId: string; edition: number }>,
+  tickets: DoorEntryTicket[],
   who: { email?: string; buyerName?: string },
   now: number = Date.now(),
 ): Promise<number> {
@@ -196,6 +203,7 @@ export async function sealDoorEntries(
         edition: t.edition,
         ...(who.email ? { email: who.email } : {}),
         ...(who.buyerName ? { buyerName: who.buyerName } : {}),
+        ...(t.owner ? { owner: t.owner.toLowerCase() } : {}),
       };
       sealed.push({ t, box: await sealBoxJson(f.doorKey, plain, doorEntrySealContext(eventId, f.jti, t.seriesId, t.edition)) });
     }
@@ -229,7 +237,7 @@ export async function sealDoorEntries(
  */
 export async function replaceDoorEntries(
   eventId: string,
-  tickets: Array<{ seriesId: string; edition: number }>,
+  tickets: DoorEntryTicket[],
   who: { email?: string; buyerName?: string },
   now: number = Date.now(),
 ): Promise<number> {
@@ -251,6 +259,7 @@ export async function replaceDoorEntries(
         edition: t.edition,
         ...(who.email ? { email: who.email } : {}),
         ...(who.buyerName ? { buyerName: who.buyerName } : {}),
+        ...(t.owner ? { owner: t.owner.toLowerCase() } : {}),
       };
       sealed.push({ t, box: await sealBoxJson(f.doorKey, plain, doorEntrySealContext(eventId, f.jti, t.seriesId, t.edition)) });
     }

@@ -104,7 +104,7 @@ test("the door's list: tombstone hides, the organiser's roster wins, a sale fill
     { seriesId: SERIES, seriesName: "General", edition: 1, name: "Order-form name" },
     { seriesId: SERIES, seriesName: "General", edition: 3, name: "Erased person" },
   ];
-  const list = mergeDoorRoster(roster, state);
+  const list = mergeDoorRoster(roster, state, () => undefined);
   assert.deepEqual(list.map((r) => [r.edition, r.name, r.source]), [
     [1, "Order-form name", undefined],
     [2, "Buyer 2", "sale"],
