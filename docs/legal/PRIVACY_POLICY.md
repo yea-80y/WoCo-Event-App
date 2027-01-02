@@ -72,6 +72,8 @@ We are the **controller** in our own right for:
   transaction each was paid to
 - **reports and complaints** - what you tell us when you report something or complain, and your email
   address if you give one
+- **requests for help** - how to reach you and what you tell us when you ask us for a hand with your
+  website, and the website itself if you send it along
 
 ### Where we are not involved at all
 
@@ -95,6 +97,7 @@ See [Stripe's privacy policy](https://stripe.com/privacy).
 | Social | Likes and follows | You, when you use those features |
 | Organiser (if you run events) | Business details, Stripe account link, payout records, sites published | You and Stripe |
 | Report (if you report something or complain) | What you reported and what you wrote, and your email address if you gave one | You, on the report form or by email |
+| Help (if you ask us for a hand with your website) | Your phone number or email address, your name if you give it, what you wrote, and your website so far if you send it along | You, on the "Need a hand?" form |
 | Referral (if you refer an organiser) | Who you referred and when it was confirmed, your earnings and payouts | Created when an organiser you referred joins and sells |
 
 **We do not collect:** card or bank details, government ID (Stripe collects this from organisers
@@ -118,6 +121,7 @@ if you believe we have.
 | Keep our unsubscribe and suppression records | Legal obligation (PECR) and legitimate interests — we cannot honour your opt-out without remembering it |
 | Prevent fraud, abuse and spam | Legitimate interests — protecting the platform and its users |
 | Look into reports and complaints, take down illegal content, and tell you what we decided | Legal obligation (Online Safety Act 2023) |
+| Help you with your website when you ask us to | Legitimate interests - you asked us to get in touch and help |
 | Operate and improve the service | Legitimate interests — running a functioning platform |
 | Work out and pay referral earnings | Contract - the referral scheme in our Terms (section 9) |
 | Meet accounting and tax obligations | Legal obligation |
@@ -285,6 +289,8 @@ We would rather you came to us first, but it is your right either way.
 | Your place on an organiser's contact list | Until the organiser removes you, or you unsubscribe. We hold only a hashed form of your address; the list itself is encrypted to the organiser. While an organiser's email to you is being sent, we also hold your address, encrypted under a key that exists only in the running system, until your message goes out and for at most 7 days |
 | Failed ticket-delivery records | Until put right, or 90 days at most. If every attempt to email your ticket fails, we keep your address on a restricted ledger — the one case where we hold an email in plaintext — so a human can still get you the ticket you paid for |
 | Reports and complaints | While we deal with them, then 12 months, in case you come back to us or appeal. The email that tells us about your report is deleted on the same clock |
+| Requests for help with your website | Our server keeps your message only until it has reached our inbox. We delete it from there 6 months after we last heard from you. A website you send along is deleted from our server after 30 days; we can open that one, to work on it with you. We only use all of this to help you with your website, never for marketing |
+| A website you send to somebody as a link | 30 days, or until you turn the link off. It is encrypted in your browser and we cannot open it: only somebody with the link can |
 | Transaction records | 6 years (Companies Act 2006, HMRC) |
 | Organiser sale and payout records | 6 years (Companies Act 2006, HMRC) — what sold, what we released and when. Accounting evidence; it contains no attendee identifier |
 | Referral payout records | 6 years (Companies Act 2006, HMRC) |
@@ -303,9 +309,9 @@ encapsulation (ML-KEM-768 with X25519) and AES-256-GCM, to a key derived from th
 credentials. Our servers can create these
 encrypted records but have no code path to open them.
 
-Email addresses are stored as keyed HMAC-SHA256 hashes rather than plaintext, with three narrow
+Email addresses are stored as keyed HMAC-SHA256 hashes rather than plaintext, with four narrow
 exceptions. If you report something and leave an address so we can answer, we keep it with your
-report. When every attempt to deliver a ticket email fails, we keep the address on a
+report. If you ask us for a hand, we hold your address until your message has reached our inbox. When every attempt to deliver a ticket email fails, we keep the address on a
 restricted failure ledger until the delivery is put
 right, or for at most 90 days, so that we can still get you the ticket you paid for. And while a
 broadcast an organiser has instructed is being sent, we hold its recipient addresses encrypted

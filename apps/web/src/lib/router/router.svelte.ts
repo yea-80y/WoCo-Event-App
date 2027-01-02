@@ -33,7 +33,7 @@
  *     /creator/events/new   (and /create) create
  *     /creator/events/:id               dashboard
  *     /creator/events/:id/embed         embed-setup
- *     /creator/sites        (and /build)  build (/creator/sites/new?…= opens a design written in a link)
+ *     /creator/sites        (and /build)  build (/creator/sites/new?…= opens a design written in a link, /creator/sites/sent/… one somebody sent)
  *     /creator/shops                    my-shops
  *     /creator/shops/:shopId            shop-editor
  *     /creator/shops/:shopId/pos        shop-pos
@@ -138,6 +138,9 @@ function matchRoute(pathWithQuery: string): Match {
   if (path === "/creator/sites") return { route: "build", params: {}, surface: "creator" };
   // With fields, a website designed in a link; kept in the address bar like an event's.
   if (path === "/creator/sites/new") return { route: "build", params: query.includes("=") ? { link: query } : {}, surface: "creator" };
+  // A finished website somebody sent: the secret that opens it, and the key of one sent to us for help.
+  const sentMatch = path.match(/^\/creator\/sites\/sent\/([0-9a-f]{1,80}(?:-[0-9a-f]{32})?)$/);
+  if (sentMatch) return { route: "build", params: { sent: sentMatch[1] }, surface: "creator" };
   if (path === "/creator/objects") return { route: "creator-objects", params: {}, surface: "creator" };
   if (path === "/creator/payouts") return { route: "payouts", params: {}, surface: "creator" };
   if (path === "/creator/privacy-notice") return { route: "privacy-notice-editor", params: {}, surface: "creator" };

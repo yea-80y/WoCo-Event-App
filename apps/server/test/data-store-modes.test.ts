@@ -95,6 +95,20 @@ const CASES: Array<{ store: string; drive: () => Promise<unknown> | unknown }> =
     },
   },
   {
+    store: "sent-site/store",
+    drive: async () => {
+      const m = await import("../src/lib/sent-site/store.js");
+      assert.equal(m.putPiece("ab".repeat(16), 1, "AAAA", OWNER), "ok");
+    },
+  },
+  {
+    store: "help/outbox",
+    drive: async () => {
+      const m = await import("../src/lib/help/outbox.js");
+      assert.ok(m.addHelpRequest({ phone: "07700 900123" }, null));
+    },
+  },
+  {
     store: "takedown/store",
     drive: async () => {
       const m = await import("../src/lib/takedown/store.js");

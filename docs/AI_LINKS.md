@@ -59,6 +59,12 @@ https://woco.eth.limo/#/creator/sites/new?name=...&colours=...&page=/~Home&block
 - **`opening=split`** turns on the builder's own logo opening. A movement is always one we made, chosen by name.
 - The same link always gives the same design, so it can be recognised when it is opened again.
 
+## For someone else, or stuck
+
+`ai.txt` ends with what an AI says when the page is for somebody else (its own link is all they pass on; "Send to someone" takes photos
+and changes too, for a sender verified with Stripe), when a person is wanted ("Need a hand?", their phone number typed there and never
+in a link), and when a passkey is the trouble (`/passkey.txt`). The builder says the same before the button is pressed.
+
 ## Nothing in a link is trusted
 
 Whoever wrote it is unknown.
@@ -119,6 +125,10 @@ in next.
 Add a section to `ai/instructions.ts` and a reader beside the thing it makes, on the shared text rules in
 `ai/link-text.ts`; teach `ai/prepared-link.ts` its address so the paste boxes know it. Keep the file short: assistants often
 read a page through a summary.
+
+`woco.eth.limo/passkey.txt` (`ai/passkey-help.ts`) is what an AI reads when somebody is stuck making a passkey or signing
+in: the steps for each kind of device, and what never to advise. A WoCo account is made from its passkey, so the usual
+"delete it and start again" loses the account. It is a page of its own to keep `ai.txt` short.
 
 `ai.txt` is written by the app's own build (`apps/web/vite-plugins/ai-txt.ts`). It is not in `public/`, which is
 copied into every organiser's website too.

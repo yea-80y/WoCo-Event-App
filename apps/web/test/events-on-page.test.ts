@@ -321,7 +321,8 @@ test("a hostile page costs what its size does", () => {
   for (const [name, make] of Object.entries(pages)) {
     const cost = (n: number): number => {
       const { html, data } = make(n), given = page(html, { data: data ? [data] : [] });
-      return Math.min(...[1, 2, 3].map(() => { const at = performance.now(); eventsOnPage(given, { day: DAY }, NOW); return performance.now() - at; }));
+      // Processor time: on a busy machine the clock counts everybody else's work too.
+      return Math.min(...[1, 2, 3].map(() => { const at = process.cpuUsage(); eventsOnPage(given, { day: DAY }, NOW); return process.cpuUsage(at).user / 1000; }));
     };
     cost(1);
     const [small, large] = [cost(1), cost(6)];

@@ -280,6 +280,33 @@ address belongs to someone who asked for the mail (an emailed link, the standard
 
 ---
 
+### Sending a finished website to somebody
+
+"Send to someone" turns the design on screen into a link (`#/creator/sites/sent/<secret>`). Opened anywhere, it
+becomes a design on that device, photos included, and that person publishes it from their own account.
+
+- **What goes:** the closed list in `packages/shared/src/site/sent-site.ts`: template, theme, menu, pages, events sold
+  on other sites, and the photos. Never the sender's WoCo events, domain, name or contact address.
+- **Sealed in the sender's browser.** The link's secret gives the id the pieces are kept under and the AES-256-GCM key
+  (`sent-site-keys.ts`); the server only sees the id. The design goes last, so one that stopped half way opens nowhere.
+- **Read as if a stranger wrote it:** every field is rebuilt from known ones, and a photo is kept only when its first
+  bytes say it is a picture (never an SVG).
+- **Server:** `routes/sent-sites.ts` + `lib/sent-site/store.ts`. Stripe-verified senders only, kept 30 days, turned off by
+  the sender or an operator, and not served while the sender's account is blocked.
+- **Opening publishes nothing.** Somebody with a website online can put the design in its place: it keeps its address and
+  events and takes the design's look, name and pages, and people see the old ones until Publish (`site-copies.ts`).
+  From then on the link leads to that website's draft. Publish asks which it is for before it makes a second website.
+  Changes to that website that were not online are kept apart as a design, which can be put back on it.
+
+**Need a hand?** (`NeedHand.svelte`, `routes/help.ts`) asks us for help, signed in or not, with a phone number or an email
+address, and can send the website along the same way. Nobody can open that one until the request arrives, and then only
+with a key that goes to our own inbox: otherwise anybody could host pictures here without an account.
+
+**Changes that are not online.** A published website opened from "Your websites" shows what was changed on this device
+and never published, says so, and offers the way back to what is online. The draft remembers which events it has seen
+online, so one put on the website since from elsewhere joins it, and one taken off here stays off. Every Publish of a
+website that is online reads its events first, and stops if it cannot.
+
 ## 4. Feeds
 
 | Topic | Holds |

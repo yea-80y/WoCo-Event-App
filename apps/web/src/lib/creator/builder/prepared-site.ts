@@ -16,8 +16,10 @@ export const isLinkSiteId = (siteId: string): boolean => siteId.startsWith(LINK_
 /** The same link always means the same design, however it was written out or decorated on the way. */
 export function linkSiteId(prepared: PreparedSite): string {
   const { unread: _, ...said } = prepared;
-  return `${LINK_ID}${bytesToHex(sha256(utf8ToBytes(JSON.stringify(said)))).slice(0, 24)}`;
+  return linkSiteIdOf(JSON.stringify(said));
 }
+/** The id of a design from whatever tells one link from another. */
+export const linkSiteIdOf = (said: string): string => `${LINK_ID}${bytesToHex(sha256(utf8ToBytes(said))).slice(0, 24)}`;
 
 export function siteFromLink(prepared: PreparedSite, siteId: string, now = Date.now()): Site {
   return {
@@ -37,10 +39,11 @@ export function siteFromLink(prepared: PreparedSite, siteId: string, now = Date.
   };
 }
 
-export const linkOriginOf = (prepared: PreparedSite, site: Site): SiteLinkOrigin => ({
-  unread: prepared.unread,
+export const linkOriginOf = (from: { unread: string[]; sent?: true }, site: Site): SiteLinkOrigin => ({
+  unread: from.unread,
   outside: [...new Set(outsideLinks(site).map((l) => l.href))],
   hidden: false,
+  ...(from.sent ? { sent: true as const } : {}),
 });
 
 function* partsOf(site: Site): Generator<{ item: LayoutItem; section: string; page: string }> {
@@ -99,7 +102,7 @@ export function afterAgreeing(origin: SiteLinkOrigin, shown: readonly OutsideLin
 }
 
 /** Where in the builder something is seen to: a tab, or one section's settings. */
-export type Place = { tab: "brand" | "events"; elsewhere?: true } | { section: string; item?: string };
+export type Place = { tab: "brand" | "events" | "pages"; elsewhere?: true } | { section: string; item?: string };
 /** `quote`: words of the design's own, shown apart from ours. */
 export interface ToDo { text: string; quote?: string; place: Place; /** Nothing in the design shows it was seen to: the person says so. */ check?: string }
 
@@ -120,6 +123,8 @@ export function leftToDo(site: Site, events: readonly SiteEventEntry[], seen: re
   // On no page of the website, so looking through the pages does not show it.
   const description = site.theme.siteDescription?.trim();
   if (description) todo.push({ text: "Check how search results and shared links describe your website:", quote: description, place: { tab: "brand" }, check: "about" });
+  const unlisted = site.pages.filter((p) => p.slug !== "/" && !site.nav.some((n) => n.pageSlug === p.slug && n.label.trim()));
+  if (unlisted.length > 0) todo.push({ text: `Look at the ${unlisted.length === 1 ? "page that is" : "pages that are"} not in your menu:`, quote: unlisted.map((p) => p.title || p.slug).join(", "), place: { tab: "pages" }, check: "unlisted" });
   const parts = [...partsOf(site)];
   for (const { item, section } of parts) {
     if (item.kind === "button" && !item.href) todo.push({ text: `Choose where the “${item.label}” button goes.`, place: { section } });

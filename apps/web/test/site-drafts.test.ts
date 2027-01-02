@@ -7,7 +7,7 @@ import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { newSiteFromTemplate, type Site } from "@woco/shared";
 import { siteEventsIndexTopic } from "@woco/shared";
-import { allDraftText, changeDraft, claimDeviceDrafts, draftChange, dropDraft, listDrafts, readDraft, rememberMadeFrom, saveDraft, siteMadeFrom } from "../src/lib/creator/builder/site-drafts.js";
+import { allDraftText, changeDraft, claimDeviceDrafts, draftChange, dropDraft, forgetMadeFrom, listDrafts, readDraft, rememberMadeFrom, saveDraft, siteMadeFrom } from "../src/lib/creator/builder/site-drafts.js";
 
 /** "new": what is there can be written over, nothing more fits. */
 let full: boolean | "new" = false;
@@ -120,6 +120,24 @@ test("with no room to keep both, signing in changes neither", () => {
     assert.equal(readDraft(A, "link-1")!.site.theme.brandName, "the account's");
     assert.equal(readDraft("", "link-1")!.site.theme.brandName, "on screen");
   }
+});
+
+test("a draft keeps which events it saw online, through a sign-in, a rename and a change", () => {
+  saveDraft("", site("on"), [], 1, null, ["e1", "e2"]);
+  assert.deepEqual(readDraft("", "on")!.online, ["e1", "e2"]);
+  claimDeviceDrafts(A);
+  assert.deepEqual(readDraft(A, "on")!.online, ["e1", "e2"]);
+  assert.equal(changeDraft([A], "on", (on) => { on.theme.brandName = "B"; return true; }), true);
+  assert.deepEqual([readDraft(A, "on")!.site.theme.brandName, readDraft(A, "on")!.online], ["B", ["e1", "e2"]]);
+  items.set("woco:site-design:0xaaaa:on", JSON.stringify({ site: site("on"), events: [], updatedAt: 1, online: "x" }));
+  assert.equal("online" in readDraft(A, "on")!, false);
+});
+
+test("a link that no longer leads to a website is forgotten for that account only", () => {
+  rememberMadeFrom(A, "link-9", "s1");
+  rememberMadeFrom("0xbbbb", "link-9", "s2");
+  forgetMadeFrom(A, "link-9");
+  assert.deepEqual([siteMadeFrom(A, "link-9"), siteMadeFrom("0xbbbb", "link-9")], [null, "s2"]);
 });
 
 test("a draft keeps what its link still has to be checked for, and only a whole record of it", () => {
