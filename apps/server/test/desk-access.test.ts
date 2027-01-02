@@ -134,5 +134,5 @@ test("not set up, or half set up, there is no desk, and half is said", () => {
   assert.equal(deskConfig({ ...ENV, DESK_ACCESS_TEAM: "evil.example/x?" }).config, null);
   assert.equal(deskConfig({ ...ENV, PUBLIC_API_BASE: `https://${HOST}` }).config, null, "never on the address every page may call");
   assert.ok(deskConfig({ ...ENV, PUBLIC_API_BASE: "https://events.example.com" }).config);
-  for (const value of Object.values(ENV)) assert.equal(JSON.stringify(deskHealth(ENV)).indexOf(value), -1, "health is public");
+  assert.doesNotMatch(JSON.stringify(deskHealth(ENV)), /example|@|team|aaaa/i, "health is public");
 });
