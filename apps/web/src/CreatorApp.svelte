@@ -215,7 +215,8 @@
   {:else if router.route === "creator-objects"}
     <ObjectManager />
   {:else if router.route === "audience"}
-    <AudienceScreen />
+    <!-- It reads the contacts once: another account must not find the last one's still there. -->
+    {#key auth.parent ?? ""}<AudienceScreen />{/key}
   {:else if router.route === "privacy-notice-editor"}
     <LazyRoute loader={() => import("./lib/creator/privacy/PrivacyNoticeEditor.svelte")} />
   {:else if router.route === "payouts"}
