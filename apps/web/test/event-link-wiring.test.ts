@@ -6,6 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
+import { EMAIL_TXT } from "@woco/shared/ai/email-instructions";
 import { AI_TXT, EVENT_LINK_EXAMPLE } from "@woco/shared/ai/instructions";
 import { PASSKEY_HELP_TXT } from "@woco/shared/ai/passkey-help";
 import { EVENT_LINK_ROUTE } from "@woco/shared/event/event-link";
@@ -145,10 +146,10 @@ test("the form waits for the sign-in, and another link is another form", () => {
 test("ai.txt is written by the app's own build, from the code that reads the links", () => {
   const emitted: { fileName?: string; source?: unknown }[] = [];
   (aiTxt().generateBundle as Function).call({ emitFile: (f: object) => emitted.push(f) });
-  assert.deepEqual(emitted, [["ai.txt", AI_TXT], ["llms.txt", AI_TXT], ["passkey.txt", PASSKEY_HELP_TXT]].map(([fileName, source]) => ({ type: "asset", fileName, source })));
+  assert.deepEqual(emitted, [["ai.txt", AI_TXT], ["llms.txt", AI_TXT], ["passkey.txt", PASSKEY_HELP_TXT], ["email.txt", EMAIL_TXT]].map(([fileName, source]) => ({ type: "asset", fileName, source })));
   assert.match(code(read("vite.config.ts")), /\baiTxt\(\)/);
   // `public/` is copied into every website and event page as well, and those builds are organisers' own.
-  for (const f of ["ai.txt", "llms.txt", "passkey.txt"]) assert.equal(existsSync(`${WEB}public/${f}`), false);
+  for (const f of ["ai.txt", "llms.txt", "passkey.txt", "email.txt"]) assert.equal(existsSync(`${WEB}public/${f}`), false);
   for (const config of ["vite.multisite.config.ts", "vite.site.config.ts", "vite.scanner.config.ts"]) {
     assert.ok(existsSync(WEB + config), config);
     assert.ok(!read(config).includes("ai-txt"), config);

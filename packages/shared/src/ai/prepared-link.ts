@@ -1,11 +1,13 @@
 /** The links an AI may hand back, whatever they prepare: another job is another route here. */
 import { EVENT_LINK_FIELDS, EVENT_LINK_ROUTE } from "../event/event-link.js";
+import { EMAIL_LINK_FIELDS, EMAIL_LINK_ROUTE } from "../marketing/email-link.js";
 import { SITE_LINK_FLOW, SITE_LINK_LOOK, SITE_LINK_ROUTE } from "../site/site-link.js";
 import { linkFieldsIn } from "./link-text.js";
 
 const KINDS: readonly { route: string; fields: readonly string[] }[] = [
   { route: SITE_LINK_ROUTE, fields: [...SITE_LINK_LOOK, "colors", ...SITE_LINK_FLOW] },
   { route: EVENT_LINK_ROUTE, fields: EVENT_LINK_FIELDS },
+  { route: EMAIL_LINK_ROUTE, fields: EMAIL_LINK_FIELDS },
 ];
 
 /** `to`: where in the app the link leads, its fields included. `broken`: why it is not opened, in words for the person. */
