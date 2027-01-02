@@ -26,6 +26,12 @@ test("every web and email address is found, with or without https://, in any scr
     ["evil.example/a", "b.example", "c.example", "d.example", "e.example", "f.example", "k.example%20x", "l.example.5", "m.example@x", "xn--a.xn--p1ai", "g.example", "x.y+z@h.example"],
   );
   assert.deepEqual(addressesIn(`${"a.".repeat(40)}example so,https://b.example/x`), [`${"a.".repeat(40)}example`, "https://b.example/x"]);
+  for (const joined of ["evil.example/https://good.example", "evil.example/?u=https://good.example", "evil.example,https://good.example", "see:evil.example:https://good.example"]) {
+    const shown = addressesIn(joined);
+    assert.ok(shown[0]!.startsWith("evil.example") && shown.includes("https://good.example"), `${joined} -> ${shown.join(" | ")}`);
+  }
+  assert.deepEqual(addressesIn("https://good.example,evil.example"), ["https://good.example,evil.example"], "one after another: shown as it stands");
+  assert.deepEqual(addressesIn("://x"), ["://x"]);
   assert.deepEqual(addressesIn("Doors 7.30pm, £12.50 each, e.g. early, 2.5m, v1.2, 7 p.m. sharp. Bring ID... See you at No.5"), []);
 });
 
