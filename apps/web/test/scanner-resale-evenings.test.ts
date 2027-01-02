@@ -130,13 +130,15 @@ function world(rnd: () => number) {
   return { w, steps, code };
 }
 
+const ENOUGH = 40;
 for (const seed0 of [7, 1234, 31337]) {
   test(`any evening, seed ${seed0}`, async (t) => {
     let seed = seed0;
     const rnd = () => ((seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648);
     const seen = { runs: 0, green: 0, alone: 0, sales: 0, replaced: 0, soldThenScanned: 0, replacedOldIn: 0, replDouble: 0, buyerIn: 0 };
+    // The time only bounds the evenings past the first 40: a busy machine plays fewer, never too few.
     const until = performance.now() + 15_000;
-    for (let run = 0; run < 150 && performance.now() < until; run++) {
+    for (let run = 0; run < 150 && (run < ENOUGH || performance.now() < until); run++) {
       resetWorld();
       const { w, steps, code } = world(rnd);
       await storeEvent(makePass(EV, "a".repeat(32)), list(code(0), { askFor: "all" }));
@@ -198,6 +200,6 @@ for (const seed0 of [7, 1234, 31337]) {
     }
     t.diagnostic(JSON.stringify(seen));
     // Enough of each happened for the evenings to mean anything.
-    assert.ok(seen.runs >= 40 && seen.sales >= seen.runs / 3 && seen.soldThenScanned >= seen.runs && seen.buyerIn >= seen.runs / 10 && seen.green >= seen.runs / 2, JSON.stringify(seen));
+    assert.ok(seen.runs >= ENOUGH && seen.sales >= seen.runs / 3 && seen.soldThenScanned >= seen.runs && seen.buyerIn >= seen.runs / 10 && seen.green >= seen.runs / 2, JSON.stringify(seen));
   });
 }
