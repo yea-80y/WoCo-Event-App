@@ -74,7 +74,7 @@ test("write hold: checked where every client-signed chunk leaves, and up front a
   const soc = read("../src/lib/swarm/client-soc.ts");
   assert.match(soc, /\): Promise<SocWriteResult> \{\n  assertWritable\(body\.owner\);\n  const res = await authPost/);
   // Paced sends go through the same door.
-  assert.match(soc, /return pacedSend\(\(\) => postSignedSoc\(body\), /);
+  assert.match(soc, /return pacedSend\(\(\) => postSignedSoc\(body, \{ establish \}\), /);
   const store = read("../src/lib/auth/auth-store.svelte.ts");
   for (const gate of ["async function ensureContentSigner(): Promise<boolean> {", "async function ensureOrganiserUnlock(opts: { holderKey?: boolean } = {}): Promise<void> {"]) {
     const i = store.indexOf(gate);
@@ -237,5 +237,5 @@ test("a website is moved by its pointer alone: publishSitePointer never writes t
   assert.doesNotMatch(fn, /writeContentFeed/);
   assert.match(fn, /authPost<\{ siteId: string \}>\("\/api\/sites", \{ site, events, siteFeedSigner: feedSigner, gatewayUrl \}\)/);
   // publishSite itself: the settings, then the same pointer.
-  assert.match(sites, /route: feedRouteFor\(gatewayUrl\),\n\s+\}\);\n\s+return publishSitePointer\(site, events, feedSigner\.address, gatewayUrl, retry\);/);
+  assert.match(sites, /route: feedRouteFor\(gatewayUrl\),\n\s+\}\);\n\s+return \{ \.\.\.\(await publishSitePointer\(site, events, feedSigner\.address, gatewayUrl, retry\)\), settingsVersion \};/);
 });

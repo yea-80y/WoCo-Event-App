@@ -8,6 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   HOUR, MIN, app, chunks, details, event, eventReads, faulty, openEvent, organiser, passkeyRemoved, publishedPages, rereads, save, saved, service, shared, signed, until, withoutSwarm, world,
 } from "./helpers/kept-pages.js";
@@ -74,6 +75,34 @@ test("a save, and an event this server changes, drop that organiser's or that ev
   assert.deepEqual(await readAgain(), [true, true, false]);
   service.invalidateEventCache(mine);
   assert.deepEqual(await readAgain(), [true, false, false]);
+});
+
+test("a save that names its event drops that one only; any other drops them all, and one that moves a page none", async () => {
+  const [o, other] = [organiser(), organiser()];
+  const [mine, sibling, theirs] = [await event(o), await event(o), await event(other)];
+  const account = o.account.address.toLowerCase();
+  const bytes = (said: unknown) => new TextEncoder().encode(typeof said === "string" ? said : JSON.stringify(said));
+  const readAgain = async (payload?: Uint8Array) => {
+    await Promise.all([mine, sibling, theirs].map((id) => openEvent(id)));
+    const before = [eventReads(o, mine), eventReads(o, sibling), eventReads(other, theirs)];
+    saved.organiserSaved(account, payload);
+    await Promise.all([mine, sibling, theirs].map((id) => openEvent(id)));
+    return [eventReads(o, mine), eventReads(o, sibling), eventReads(other, theirs)].map((n, i) => n > before[i]!);
+  };
+  const ALL = [true, true, false];
+  // First: nothing of theirs has been saved on this server before, so what is dropped is read past the cache under it.
+  assert.deepEqual(await readAgain(bytes({ eventId: mine, title: "x" })), [true, false, false]);
+  assert.deepEqual([mine, sibling].map((id) => saved.savedRecently(id)), [true, false]);
+  assert.deepEqual(await readAgain(bytes({ eventId: theirs })), ALL, "somebody else's event is not theirs to name");
+  assert.deepEqual(await readAgain(bytes(`{"eventId":"${mine}","description":"the first part of`)), ALL, "a long event comes in parts");
+  for (const odd of [{ siteId: "s" }, { eventId: 5 }, null, [], "[", ""]) assert.deepEqual(await readAgain(bytes(odd)), ALL, JSON.stringify(odd));
+  assert.deepEqual(await readAgain(), ALL);
+
+  const { servesAsPage } = await import("../src/lib/swarm/page-shaped.js");
+  const fixture = JSON.parse(readFileSync(new URL("../../../packages/shared/test/fixtures/site-runtime-release-v1.json", import.meta.url), "utf8")) as { rootNode: string };
+  const page = Buffer.from(fixture.rootNode, "hex");
+  assert.ok(servesAsPage(page), "what the last step of a publish signs");
+  assert.deepEqual(await readAgain(page), [false, false, false]);
 });
 
 test("a passkey removed (a new key ring) drops the organiser's copies: the old keys' event is not shown", async () => {
@@ -159,12 +188,12 @@ test("what a save's own read could not tell for certain is read again until it c
   faulty.add(next);
   rereads.setWaits(5, [400]);
   /** Until nobody has read it for a while: how often it was asked for by then. */
-  const quiet = async () => {
+  const quiet = async (ms = 150) => {
     for (let last = -1; ; ) {
       const now = eventReads(o, eventId);
       if (now === last) return now;
       last = now;
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, ms));
     }
   };
   const before = eventReads(o, eventId);
@@ -173,7 +202,7 @@ test("what a save's own read could not tell for certain is read again until it c
   const own = await quiet();
   faulty.clear();
   await until(() => eventReads(o, eventId) > own, "read again although nobody asked");
-  await quiet();
+  await quiet(1_000); // longer than between two rereads: the one just seen may have begun before the fault went
   assert.equal((await withoutSwarm(() => openEvent(eventId))).title, "First title", "ready, with Swarm silent");
 });
 

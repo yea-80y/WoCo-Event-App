@@ -130,6 +130,43 @@ test("a part that fails stops the upload, the root never sent", async () => {
   assert.ok(!seen.includes(c.root));
 });
 
+test("a page published again sends only the parts it was not already stored with, on the same batch", async () => {
+  const c = clientBuild();
+  const parts = c.objects.slice(0, -1).map((o) => o.address);
+  const changed = { ...c, objects: [{ data: new Uint8Array([1]), address: "11".repeat(32) }, ...c.objects.slice(1)] };
+  let landed: "etherna" | "woco" = "etherna";
+  let failing: string | null = null;
+  const send = async (what: typeof c, of: { page: string; batchId: string } | null) => {
+    const seen: string[] = [];
+    await mod.uploadSiteObjects(
+      { put: async (_d, a) => { if (a === failing) throw new Error("full"); seen.push(a); return landed; } },
+      what,
+      of ? { ...of, target: "etherna" } : undefined,
+    ).catch((e: Error) => assert.equal(e.message, "full"));
+    return seen.sort();
+  };
+  const all = [...parts, c.root].sort();
+  const mine = { page: "site:again", batchId: "aa" };
+  assert.deepEqual(await send(c, mine), all);
+  assert.deepEqual(await send(c, mine), [c.root], "the root always: it says where the page is");
+  assert.deepEqual(await send(changed, mine), ["11".repeat(32), c.root].sort());
+  assert.deepEqual(await send(c, mine), [parts[0]!, c.root].sort(), "only what the publish before this one held");
+  assert.deepEqual(await send(c, { ...mine, batchId: "bb" }), all, "another batch holds none of them");
+  assert.deepEqual(await send(c, { ...mine, page: "site:other" }), all);
+  assert.deepEqual(await send(c, null), all);
+
+  // Stamped on WoCo in an Etherna outage: they are not on the page's batch yet.
+  landed = "woco";
+  assert.deepEqual(await send(c, { ...mine, page: "site:outage" }), all);
+  landed = "etherna";
+  assert.deepEqual(await send(c, { ...mine, page: "site:outage" }), all);
+
+  failing = parts[1]!;
+  await send(c, { ...mine, page: "site:failed" });
+  failing = null;
+  assert.deepEqual(await send(c, { ...mine, page: "site:failed" }), all, "one that failed is remembered as nothing");
+});
+
 /** The release v1 nodes on the way to multi-site.html, by address. */
 const NODES = new Map<string, Uint8Array>([
   [fx.release.root, rootNode],
