@@ -72,7 +72,7 @@ export function mustAsk(pack: Pick<CheckinPack, "doorMode" | "askFor" | "finalFr
   if (state.kind === "always") return null;
   return {
     offline: state.kind === "due" ? LAST_LIST_MESSAGE
-      : state.kind === "until" ? `No connection - resale closes ${clockTime(state.from, now)}, and until then WoCo has to confirm each ticket`
+      : state.kind === "until" ? `No connection - WoCo has to confirm each ticket until the final list is ready, from ${clockTime(state.from, now)}`
       : "No connection - WoCo has to confirm each ticket for now",
   };
 }

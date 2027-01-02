@@ -30,6 +30,7 @@ const stops = await import("../src/lib/resale/stops.js");
 const listings = await import("../src/lib/resale/store.js");
 const rows = await import("../src/lib/resale/resales.js");
 const moves = await import("../src/lib/ticket-move/store.js");
+const sales = await import("../src/lib/stripe/ticket-sales.js");
 const door = await import("../src/lib/checkin/store.js");
 const registry = await import("../src/lib/event/onchain-registry.js");
 const service = await import("../src/lib/event/service.js");
@@ -271,6 +272,17 @@ test("one damaged file of this event: every ticket is asked about; of another ev
     rmSync(join(DATA, dir, `${id}${mine}.${file}`));
     rmSync(join(DATA, dir, `other${theirs}.${file}`));
   }
+});
+
+test("the record of who has which code cannot be read: every ticket is asked about", async () => {
+  const id = live(SOON), file = join(DATA, "ticket-sales.json");
+  assert.deepEqual(await asked(id), [[], false]);
+  writeFileSync(file, "{");
+  sales.__resetForTests();
+  assert.deepEqual(await quiet(() => asked(id)), ["all", false]);
+  rmSync(file);
+  sales.__resetForTests();
+  assert.deepEqual(await asked(id), [[], false]);
 });
 
 test("phones that ask the server anyway, and events whose tickets cannot be resold, get the list as before", async () => {

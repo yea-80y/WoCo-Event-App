@@ -85,9 +85,9 @@
       <!-- Said while there is still a connection: afterwards it is too late to act on. -->
       <div class="banner" class:dead={!scanner.online} class:note={scanner.online}>
         {#if scanner.online}
-          Resale closes {clockTime(scanner.listState.from, scanner.now)}. Until then WoCo checks each ticket, so keep this phone connected. After that it gets its final list and works with no signal.
+          The final ticket list is ready from {clockTime(scanner.listState.from, scanner.now)}. Until this phone has it, WoCo checks each ticket, so keep it connected. After that it works with no signal.
         {:else}
-          Offline - check-in is paused. Resale closes {clockTime(scanner.listState.from, scanner.now)}, and until then WoCo has to confirm each ticket. Get this phone back online.
+          Offline - check-in is paused. WoCo has to confirm each ticket until the final list is ready, from {clockTime(scanner.listState.from, scanner.now)}. Get this phone back online.
         {/if}
       </div>
     {:else if !scanner.online && (scanner.listState?.kind === "due" || scanner.listState?.kind === "unknown")}

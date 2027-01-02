@@ -61,7 +61,7 @@ test("what a phone must ask about, and what it tells staff with no connection", 
   for (const [t, asks] of [[at(1), true], [at(2), false], [{ seriesId: "other", edition: 1 }, false]] as const) {
     assert.equal(words({ doorMode: "single", askFor: [at(1)] }, t), asks ? WAS_FOR_SALE_MESSAGE : undefined);
   }
-  assert.match(words({ doorMode: "single", askFor: "all", finalFrom: soon })!, new RegExp(`closes ${clockTime(soon, now)}, and until then`));
+  assert.match(words({ doorMode: "single", askFor: "all", finalFrom: soon })!, new RegExp(`until the final list is ready, from ${clockTime(soon, now)}$`));
   assert.equal(words({ doorMode: "single", askFor: "all", finalFrom: past }), LAST_LIST_MESSAGE);
   for (const askFor of ["all", "some", null, { edition: 1 }] as never[]) assert.ok(words({ doorMode: "single", askFor }), "a list this code does not know is every ticket");
   assert.deepEqual(
@@ -80,7 +80,7 @@ test("a time on another day says which day", () => {
 test("until resale stops: asked every time; with no connection nobody is let in and nothing is recorded", async (t) => {
   const s = await phone(t, list([SELLER.code], { askFor: "all", finalFrom: new Date(Date.now() + HOUR).toISOString() }), false);
   const off = await s.scan(await SELLER.qr());
-  assert.ok(off.kind === "cant-confirm" && /resale closes/.test(off.message), JSON.stringify(off));
+  assert.ok(off.kind === "cant-confirm" && /until the final list is ready/.test(off.message), JSON.stringify(off));
   assert.equal((await s.manualCheckin({ ...at(1), owner: SELLER.code })).kind, "cant-confirm");
   // The phone thinks it has signal: no answer is not a yes either.
   s.online = true;
