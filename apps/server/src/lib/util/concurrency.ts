@@ -33,6 +33,20 @@ export async function mapWithConcurrency<T, R>(
   return results;
 }
 
+/** A queue per key: `fn` runs once the ones before it under its key have ended, whether they worked or not. */
+export function createKeyedQueue(): <T>(key: string, fn: () => Promise<T>) => Promise<T> {
+  const last = new Map<string, Promise<unknown>>();
+  return (key, fn) => {
+    const task = (last.get(key) ?? Promise.resolve()).then(fn);
+    const tail = task.catch(() => undefined);
+    last.set(key, tail);
+    void tail.then(() => {
+      if (last.get(key) === tail) last.delete(key);
+    });
+    return task;
+  };
+}
+
 /**
  * How many contract slot reads may be in flight at once.
  *

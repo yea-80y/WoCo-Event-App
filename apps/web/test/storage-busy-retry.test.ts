@@ -51,6 +51,13 @@ test("busy twice: the second answer is returned for the caller to show - one ret
   assert.equal(res.code, "STORAGE_BUSY");
 });
 
+test("the page went out moments ago: sent once more after the server has let go of it", async () => {
+  const r = replies({ ok: false, code: "DEPLOY_IN_PROGRESS", error: "wait for it", status: 409 }, { ok: true });
+  assert.deepEqual(await retryOnceIfStorageBusy(r.send), { ok: true });
+  const held = Number(/CLIENT_POINTER_HOLD_MS = ([\d_]+)/.exec(readFileSync(new URL("../../server/src/lib/site/deploy-guard.ts", import.meta.url), "utf-8"))![1]!.replaceAll("_", ""));
+  assert.ok(waits.length === 1 && waits[0]! > held && waits[0]! < held + 5_000, `${waits} against ${held}`);
+});
+
 test("success and every other refusal are returned as they are, with no wait", async () => {
   for (const answer of [
     { ok: true },
@@ -113,7 +120,7 @@ test("publishSite repeats the server request only - the config SOC is signed onc
   const retried = b.indexOf("retryOnceIfStorageBusy(");
   assert.ok(signs > 0 && retried > signs);
   // With a signer the POST is publishSitePointer's (the one a passkey removal sends alone); without, its own.
-  assert.match(b, /\}\);\s*return publishSitePointer\(site, events, feedSigner\.address, gatewayUrl, retry\);/);
+  assert.match(b, /\}\);\s*return \{ \.\.\.\(await publishSitePointer\(site, events, feedSigner\.address, gatewayUrl, retry\)\), settingsVersion \};/);
   assert.equal(b.match(/retryOnceIfStorageBusy\(\s*\(\) => authPost/g)?.length, 1, "the signer-less path, the POST alone");
   const pointer = fn("../src/lib/api/sites.ts", "publishSitePointer");
   assert.match(pointer, /^[\s\S]*\{\s*return retryOnceIfStorageBusy\(\s*\(\) => authPost/, "the pointer path, the POST alone");
@@ -126,7 +133,8 @@ test("deploySite and deployEventPage retry the deploy request, then sign what it
     const retried = b.indexOf("retryOnceIfStorageBusy(");
     const sign = b.indexOf("signAndUploadSoc(");
     assert.ok(retried > 0 && sign > retried, name);
-    assert.match(b, /retryOnceIfStorageBusy\(\s*\(\) =>\s*authPost/, name);
+    assert.match(b, /const once = \([^\n]*\) =>\s*authPost</, `${name}: the POST alone`);
+    assert.match(b, /retryOnceIfStorageBusy\(\(\) => once\(\w+\), retry\)/, name);
   }
 });
 

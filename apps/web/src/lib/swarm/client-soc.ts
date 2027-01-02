@@ -43,12 +43,14 @@ export async function signAndUploadSoc(args: {
   gatewayUrl?: string;
   /** Wait out the relay's write budget instead of failing (`relay-pacing.ts`). */
   paceWhenBusy?: boolean;
+  /** False: as {@link postSignedSoc}'s. */
+  establish?: boolean;
 }): Promise<SocWriteResult> {
-  const { gatewayUrl, paceWhenBusy, ...chunk } = args;
+  const { gatewayUrl, paceWhenBusy, establish, ...chunk } = args;
   const body = { ...signSoc(chunk), ...(gatewayUrl ? { gatewayUrl } : {}) };
-  if (!paceWhenBusy) return postSignedSoc(body);
+  if (!paceWhenBusy) return postSignedSoc(body, { establish });
   const { pacedSend } = await import("./relay-pacing.js");
-  return pacedSend(() => postSignedSoc(body), (ms) => new Promise((r) => setTimeout(r, ms)));
+  return pacedSend(() => postSignedSoc(body, { establish }), (ms) => new Promise((r) => setTimeout(r, ms)));
 }
 
 /**

@@ -64,12 +64,14 @@ function dropEventsOf(account: string): void {
   details.invalidateWhere((_event, eventId) => theirs(eventId), theirs).forEach(rereads.soon);
 }
 
-onEventChanged((eventId) => {
+function dropEvent(eventId: string): void {
   if (!getRecordedFeedSigner(eventId)) return;
   details.invalidate(eventId);
   rereads.soon(eventId);
-});
-onOrganiserSaved(dropEventsOf);
+}
+
+onEventChanged(dropEvent);
+onOrganiserSaved((account, eventId) => (eventId ? dropEvent(eventId) : dropEventsOf(account)));
 onKeyRingGeneration(dropEventsOf);
 
 /** Reads every published event page's details again, one at a time. What is kept is answered meanwhile. */

@@ -13,6 +13,7 @@ import { signAndUploadSoc } from "../swarm/client-soc.js";
 import type { ClientSiteCollection } from "./site-collection.js";
 import { retryOnceIfStorageBusy, type StorageBusyRetryOptions } from "./storage-busy.js";
 import { rebuildForNewRuntime, storedSomethingElse } from "./site-deploy-verdict.js";
+import { pagesChanged } from "./pages-changed.js";
 
 export interface SiteEventsFull {
   index: SiteEventsIndex;
@@ -29,6 +30,8 @@ export interface SiteEventsFull {
  * A new site's first save can be refused for about a minute (`storage-busy.ts`,
  * #943): the server request alone is sent once more after the wait - the config
  * SOC above it is already up and is not signed again.
+ *
+ * `settingsVersion`: the one these settings took in the owner's feed, for the deploy that follows.
  */
 export async function publishSite(
   site: Site,
@@ -40,15 +43,15 @@ export async function publishSite(
    *  deploy went to Etherna. */
   gatewayUrl: string,
   retry: StorageBusyRetryOptions = {},
-) {
+): Promise<ApiResponse<{ siteId: string }> & { settingsVersion?: number }> {
   if (feedSigner) {
-    await writeContentFeed({
+    const settingsVersion = await writeContentFeed({
       signerPrivKey: feedSigner.privKey,
       topic: siteConfigTopic(site.siteId),
       data: { ...site, updatedAt: Date.now() },
       route: feedRouteFor(gatewayUrl),
     });
-    return publishSitePointer(site, events, feedSigner.address, gatewayUrl, retry);
+    return { ...(await publishSitePointer(site, events, feedSigner.address, gatewayUrl, retry)), settingsVersion };
   }
   return retryOnceIfStorageBusy(() => authPost<{ siteId: string }>("/api/sites", { site, events, gatewayUrl }), retry);
 }
@@ -117,17 +120,22 @@ export async function deploySite(
    * `site` and `parentAddress` are required: every website is built here (null = not signed in). `paced`: the feed
    * update waits out the relay's write budget (a removal's finish, which moves several at once). `events`: what
    * the site's events say (`readSiteEvents`), for their pages; without them the site is published with none.
+   * `background`: nobody pressed a button, so it is paced, never asks anybody to sign in, and leaves it to its caller
+   * to come back when it is refused as busy. `settingsVersion`: which of the owner's settings `site` is; the server
+   * refuses it once they saved others (`SITE_SETTINGS_CHANGED`), on another device or in another tab.
    */
-  opts: { apiUrl: string; gatewayUrl: string; wocoAppUrl?: string; site: Site; events?: SiteEventCopies; parentAddress: string | null; paced?: boolean },
+  opts: { apiUrl: string; gatewayUrl: string; wocoAppUrl?: string; site: Site; events?: SiteEventCopies; settingsVersion?: number; parentAddress: string | null; paced?: boolean; background?: boolean },
   feedSigner?: ContentFeedSigner | null,
   retry: StorageBusyRetryOptions = {},
 ): Promise<ApiResponse<DeploySiteResult>> {
-  const { parentAddress, site, events, paced, ...request } = opts;
+  const { parentAddress, site, events, paced, background, ...request } = opts;
   if (!parentAddress) return { ok: false, error: "Sign in to publish your website." };
   const clientFeed = feedSigner ? { clientFeed: true } : {};
-  const send = (built: ClientSiteCollection) =>
-    retryOnceIfStorageBusy(() => authPost<DeploySiteResult>(`/api/sites/${siteId}/deploy`,
-      { ...request, site: built.site, collection: built.body, pagePaths: true, eventPaths: true, siteEvents: events, ...clientFeed }), retry);
+  const once = (built: ClientSiteCollection) =>
+    authPost<DeploySiteResult>(`/api/sites/${siteId}/deploy`,
+      { ...request, site: built.site, collection: built.body, pagePaths: true, eventPaths: true, siteEvents: events, ...clientFeed },
+      undefined, { establish: !background });
+  const send = (built: ClientSiteCollection) => (background ? once(built) : retryOnceIfStorageBusy(() => once(built), retry));
   const build = () =>
     import("./site-collection.js").then((m) =>
       m.buildClientSiteCollection({
@@ -167,7 +175,8 @@ export async function deploySite(
       // Stamp on the same batch the deploy used (Etherna user batch when the
       // Etherna gateway was picked) — the feed must live where its content does.
       gatewayUrl: opts.gatewayUrl,
-      ...(paced ? { paceWhenBusy: true } : {}),
+      ...(paced || background ? { paceWhenBusy: true } : {}),
+      establish: !background,
     });
   }
   return res;
@@ -210,36 +219,37 @@ export interface DeployEventPageResult {
  */
 export async function deployEventPage(
   eventId: string,
-  /** `paced`: as {@link deploySite}'s. */
-  opts: { apiUrl: string; gatewayUrl: string; subEnsLabel?: string; paced?: boolean },
+  /** `paced`, `background`: as {@link deploySite}'s. In the background it is also built only on an event read for certain. */
+  opts: { apiUrl: string; gatewayUrl: string; subEnsLabel?: string; paced?: boolean; background?: boolean },
   feedSigner?: ContentFeedSigner | null,
   retry: StorageBusyRetryOptions = {},
 ): Promise<ApiResponse<DeployEventPageResult> & { feedSigned: boolean }> {
   // `head=2`: this app renders the description + schema.org facts (#55), and `details=1`: the
   // event inside its page. An app that does not ask never gets a head it cannot render.
+  const session = { establish: !opts.background };
   const cfg = await authGet<{ config: EventPageConfig; head: EventPageHead }>(
-    `/api/site/${encodeURIComponent(eventId)}/page-config?apiUrl=${encodeURIComponent(opts.apiUrl)}&head=2&details=1`,
+    `/api/site/${encodeURIComponent(eventId)}/page-config?apiUrl=${encodeURIComponent(opts.apiUrl)}&head=2&details=1${opts.background ? "&sure=1" : ""}`,
+    undefined,
+    session,
   );
-  if (!cfg.ok || !cfg.data) return { ok: false, error: cfg.ok ? "The page could not be prepared" : (cfg.error ?? "The page could not be prepared"), feedSigned: false };
+  if (!cfg.ok || !cfg.data) return { ...cfg, ok: false, data: undefined, error: cfg.error ?? "The page could not be prepared", feedSigned: false };
   const { config, head } = cfg.data;
   // The name sent below is also the page's canonical (#70): the server renders it the same.
   const name = opts.subEnsLabel || undefined;
   const build = () =>
     import("./site-collection.js").then((m) => m.buildClientEventPageCollection({ apiUrl: opts.apiUrl, config, head, name }));
+  const once = (body: { runtimeVersion: number; objects: string[] }) =>
+    authPost<DeployEventPageResult>("/api/site/deploy", {
+      eventId,
+      apiUrl: opts.apiUrl,
+      gatewayUrl: opts.gatewayUrl,
+      ...(name ? { subEnsLabel: name } : {}),
+      ...(feedSigner ? { clientFeed: true } : {}),
+      head,
+      collection: body,
+    }, undefined, session);
   const send = (body: { runtimeVersion: number; objects: string[] }) =>
-    retryOnceIfStorageBusy(
-      () =>
-        authPost<DeployEventPageResult>("/api/site/deploy", {
-          eventId,
-          apiUrl: opts.apiUrl,
-          gatewayUrl: opts.gatewayUrl,
-          ...(name ? { subEnsLabel: name } : {}),
-          ...(feedSigner ? { clientFeed: true } : {}),
-          head,
-          collection: body,
-        }),
-      retry,
-    );
+    opts.background ? once(body) : retryOnceIfStorageBusy(() => once(body), retry);
 
   let attempt = await build();
   if (!attempt.ok) return { ...attempt, feedSigned: false };
@@ -269,7 +279,8 @@ export async function deployEventPage(
     identifier: beeFeedUpdateIdentifier(eventPageFeedTopic(eventId), pageFeed.nextIndex),
     payload,
     gatewayUrl: opts.gatewayUrl,
-    ...(opts.paced ? { paceWhenBusy: true } : {}),
+    ...(opts.paced || opts.background ? { paceWhenBusy: true } : {}),
+    ...session,
   });
   return { ...res, feedSigned: true };
 }
@@ -293,12 +304,17 @@ export async function getSiteEventsFull(siteId: string, apiUrl?: string) {
   return get<SiteEventsFull>(`/api/sites/${siteId}/events-full`, apiUrl);
 }
 
+const listChanged = (res: ApiResponse<SiteEventsIndex>) => {
+  if (res.ok) pagesChanged();
+  return res;
+};
+
 export async function removeSiteEvent(siteId: string, eventId: string) {
-  return authDelete<SiteEventsIndex>(`/api/sites/${siteId}/events/${eventId}`);
+  return listChanged(await authDelete<SiteEventsIndex>(`/api/sites/${siteId}/events/${eventId}`));
 }
 
 export async function addSiteEvent(siteId: string, eventId: string, featured = false) {
-  return authPost<SiteEventsIndex>(`/api/sites/${siteId}/events`, { eventId, featured });
+  return listChanged(await authPost<SiteEventsIndex>(`/api/sites/${siteId}/events`, { eventId, featured }));
 }
 
 export async function getCreatorSites() {

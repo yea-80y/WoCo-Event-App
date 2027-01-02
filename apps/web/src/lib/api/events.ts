@@ -12,6 +12,7 @@ import type {
 export type { OrderEntry };
 import { authPost, authGet, get, apiBase, authStream, currentSiteId } from "./client.js";
 import { apiError, refusalText } from "./errors.js";
+import { pagesChanged } from "./pages-changed.js";
 import type { Ledger2RelayItem, Ledger2RelayResult } from "@woco/shared/ticket/ledger2-terms";
 import { auth } from "../auth/auth-store.svelte.js";
 import type { RequestSigningOptions } from "../auth/request-session.js";
@@ -56,7 +57,7 @@ export async function signEventFeedSoc(
     orderKeyRef:
       feed.encryptionKeyRef !== undefined ? (nextGenerationOrderKeyRef ?? (await ownOrderKeyRef(signer.address))) : undefined,
   });
-  return writeContentFeed({
+  const version = await writeContentFeed({
     signerPrivKey: signer.privKey,
     topic: eventContentTopic(feed.eventId),
     data: feed,
@@ -67,6 +68,8 @@ export async function signEventFeedSoc(
     // event's detail SOC would be stamped on the WoCo batch on every edit/restamp.
     route: feedRouteFor(feed.gatewayUrl),
   });
+  pagesChanged();
+  return version;
 }
 
 /**
@@ -309,6 +312,8 @@ export async function cancelEvent(
     { confirmTitle, ...(opts.chainCancels?.length ? { chainCancels: opts.chainCancels } : {}) },
   );
   if (!resp.ok) throw apiError(resp, "Could not cancel the event");
+  // Cancelled from here on, whether or not its feed can be signed below.
+  pagesChanged();
 
   const chain = resp.data?.chain ?? null;
   const feed = resp.data?.eventFeed ?? null;
