@@ -70,8 +70,11 @@ export async function waitsFor(event: EventFeed, seriesId: string, maxAgeMs: num
 export async function openToNewBuyers(eventId: string, seriesId: string, maxAgeMs?: number, deps: OpeningDeps = liveOpeningDeps): Promise<boolean | null> {
   try {
     const event = await deps.getEvent(eventId);
-    const waiting = event && (await waitsFor(event, seriesId, maxAgeMs, deps));
-    return waiting ? waiting.length === 0 : null;
+    if (!event) return null;
+    // Switched off is an answer, not something to ask again about.
+    if (!readResaleSetting(event.resale)) return false;
+    const waiting = await waitsFor(event, seriesId, maxAgeMs, deps);
+    return waiting && waiting.length === 0;
   } catch (err) {
     console.warn(`[resale] whether ${eventId}/${seriesId} is open to new buyers is not known:`, errorClass(err));
     return null;

@@ -96,10 +96,16 @@ test("anything not certain is not open", async () => {
   b.w.readable = false;
   assert.deepEqual([await b.waits(), await b.open(), b.w.asked], [null, null, []], "a record of what is on sale cannot be read: none is not known to be none");
   assert.equal(await world({ early: { left: 0 } }).open("gone"), null);
-  assert.equal(await world({ early: { left: 0 } }, { resale: undefined }).open(), null);
   const many = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`w${i}`, { left: 0 }]));
   const c = world(many);
   assert.deepEqual([await c.waits("w0"), c.w.asked], [null, []], "never one chain read for each of hundreds");
+});
+
+test("switched off is a no, whatever is left and whether or not that can be read", async () => {
+  for (const left of [0, 9, "unknown"] as const) for (const resale of [undefined, {}, { beforeSoldOut: true }]) {
+    const { w, open } = world({ early: { left } }, { resale });
+    assert.deepEqual([await open(), w.asked], [false, []], `${left} ${JSON.stringify(resale)}`);
+  }
 });
 
 test("a count no older than a hold goes by, unless it is only shown", async () => {

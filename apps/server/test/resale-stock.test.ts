@@ -230,7 +230,7 @@ test("switched off, on a ticket type that cannot resell, or too late: only the o
   for (const [what, make] of cases) {
     const id = make();
     up(id);
-    assert.equal(await available(id), 0, what);
+    assert.deepEqual([await available(id), (await reserve(id)).status], [0, 409], what);
     (FEATURES as Record<string, boolean>).resaleAllowed = true;
   }
 });
