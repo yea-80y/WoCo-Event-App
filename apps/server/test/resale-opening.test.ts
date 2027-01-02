@@ -96,6 +96,8 @@ test("anything not certain is not open", async () => {
   b.w.readable = false;
   assert.deepEqual([await b.waits(), await b.open(), b.w.asked], [null, null, []], "a record of what is on sale cannot be read: none is not known to be none");
   assert.equal(await world({ early: { left: 0 } }).open("gone"), null);
+  const none: Deps = { getEvent: async () => null, recordsReadable: () => true, sellsOn: () => null, supply: async () => ({ kind: "unknown" }) };
+  assert.equal(await openToNewBuyers("ev", "early", undefined, none), null);
   const many = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`w${i}`, { left: 0 }]));
   const c = world(many);
   assert.deepEqual([await c.waits("w0"), c.w.asked], [null, []], "never one chain read for each of hundreds");
