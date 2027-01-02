@@ -946,7 +946,7 @@
     gap: 1rem;
   }
   @media (max-width: 720px) {
-    .work-grid { grid-template-columns: 1fr; }
+    .work-grid { grid-template-columns: minmax(0, 1fr); }
   }
   .panel--wide { grid-column: 1 / -1; }
   .panel {
